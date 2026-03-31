@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environment
+venv/
+ENV/
+.env
+.venv
+
+# Database
+*.db
+*.sqlite3
+
+# Project Specific
+reports/*/
+!reports/.gitkeep
+material_library/private/
+material_library/public/*
+!material_library/public/.gitkeep
+scripts/private/
+scripts/public/*
+!scripts/public/.gitkeep
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Gemini
+.gemini/
+GEMINI.md
+.agents/
+skills-lock.json

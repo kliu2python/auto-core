@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>REGISTER | AUTO CORE</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <style>
+        body {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--background);
+            height: 100vh;
+            margin: 0;
+        }
+        .register-card {
+            background: var(--surface);
+            padding: 40px;
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow);
+            width: 100%;
+            max-width: 400px;
+            text-align: center;
+            border: 1px solid var(--border);
+        }
+        .register-card h2 { 
+            margin: 0 0 8px 0; 
+            color: var(--text-primary);
+            font-weight: 800;
+            letter-spacing: 1px;
+        }
+        .register-card p {
+            color: var(--text-secondary);
+            font-size: 14px;
+            margin-bottom: 32px;
+        }
+        .register-card input { 
+            width: 100%; 
+            margin-bottom: 16px; 
+        }
+        .register-card .btn-group { 
+            display: flex; 
+            flex-direction: column;
+            gap: 12px; 
+            margin-top: 8px; 
+        }
+        .register-card .btn-group button { 
+            width: 100%;
+        }
+        .link-back {
+            display: block;
+            margin-top: 16px;
+            font-size: 13px;
+            color: var(--primary);
+            text-decoration: none;
+        }
+        .link-back:hover {
+            text-decoration: underline;
+        }
+    </style>
+</head>
+<body>
+    <div class="register-card">
+        <h2>CREATE ACCOUNT</h2>
+        <p>JOIN THE AUTO CORE NETWORK</p>
+        <input type="text" id="username" placeholder="USERNAME">
+        <input type="password" id="password" placeholder="PASSWORD">
+        <input type="password" id="confirm-password" placeholder="CONFIRM PASSWORD">
+        
+        <div class="group-select-container" style="text-align: left; margin-bottom: 16px;">
+            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 4px;">JOIN GROUPS</label>
+            <select id="group-select" class="btn-outline" style="width: 100%; margin-bottom: 8px;">
+                <option value="">SELECT A GROUP...</option>
+            </select>
+            <div id="selected-groups-tags" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;">
+                <!-- Tags will appear here -->
+            </div>
+        </div>
+
+        <div class="btn-group">
+            <button class="btn btn-blue" id="registerBtn">REGISTER ACCOUNT</button>
+        </div>
+        <a href="/static/login.html" class="link-back">ALREADY HAVE AN ACCOUNT? LOG IN</a>
+        <div id="error-msg" style="color: var(--danger); margin-top: 16px; font-size: 14px; display: none; text-align: left; padding: 12px; background: #fef2f2; border-radius: 6px; border: 1px solid #fee2e2;"></div>
+    </div>
+
+    <div id="toast-container" style="position: fixed; top: 24px; right: 24px; z-index: 9999; display: flex; flex-direction: column; gap: 12px;"></div>
+
+    <style>
+        .toast {
+            background: var(--surface);
+            border-left: 4px solid var(--primary);
+            box-shadow: var(--shadow);
+            padding: 12px 20px;
+            border-radius: var(--radius-md);
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--text-primary);
+            min-width: 280px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            animation: slideIn 0.3s ease forwards;
+            transition: opacity 0.5s;
+        }
+        .toast.success { border-left-color: var(--success); }
+        .toast.error { border-left-color: var(--danger); }
+        .toast.info { border-left-color: var(--primary); }
+        
+        @keyframes slideIn {
+            from { transform: translateX(100%); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+        }
+    </style>
+
+    <script src="/static/js/register.js"></script>
+</body>
+</html>

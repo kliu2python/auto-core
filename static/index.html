@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AUTO CORE | AI GUI Automation</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <!-- Lucide Icons for clean look -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script>
+        if (!localStorage.getItem('token')) {
+            window.location.href = "/static/login.html";
+        }
+    </script>
+</head>
+<body>
+    <div id="main-layout" style="display: flex; height: 100vh; width: 100vw; overflow: hidden;">
+        <aside id="sidebar" class="sidebar-nav">
+            <div class="sidebar-brand">
+                <i data-lucide="bot" class="logo-icon"></i>
+                <span class="brand-text">AUTO CORE</span>
+            </div>
+            
+            <nav class="sidebar-links">
+                <button class="side-btn active" data-tab="tab-task">
+                    <i data-lucide="layout-dashboard"></i><span class="btn-text">Mission Control</span>
+                </button>
+                <button class="side-btn" data-tab="tab-library">
+                    <i data-lucide="layers"></i><span class="btn-text">Material Registry</span>
+                </button>
+                <button class="side-btn" data-tab="tab-knowledge">
+                    <i data-lucide="book-open"></i><span class="btn-text">Knowledge Base</span>
+                </button>
+                <button class="side-btn" data-tab="tab-cases">
+                    <i data-lucide="archive"></i><span class="btn-text">Case Archive</span>
+                </button>
+
+                <button class="side-btn" data-tab="tab-admin-users">
+                    <i data-lucide="users"></i><span class="btn-text">User Management</span>
+                </button>
+                <button class="side-btn" data-tab="tab-admin-groups">
+                    <i data-lucide="layers"></i><span class="btn-text">Group Management</span>
+                </button>
+            </nav>
+
+            <div class="sidebar-separator"></div>
+            
+            <div class="sidebar-status-container">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span id="ai-status-dot" class="status-dot" title="Checking AI Server..."></span>
+                    <span id="ai-status-text" class="status-label">AI Server Status</span>
+                </div>
+            </div>
+
+            <div class="sidebar-footer">
+                <div class="user-profile-box">
+                    <div id="user-display">
+                        <i data-lucide="user"></i>
+                        <span class="user-name">ljiahao</span>
+                    </div>
+                </div>
+                <div class="footer-actions">
+                    <button class="logout-btn" onclick="Auth.logout()">
+                        <i data-lucide="log-out"></i>
+                        <span>Sign Out</span>
+                    </button>
+                </div>
+            </div>
+        </aside>
+
+        <main class="main-workspace">
+            <div id="mission-viewport" class="tab-content active">
+                <!-- Specialized dynamic regions to prevent full-page flashes -->
+                <div id="mission-header"></div>
+                <div id="mission-body"></div>
+                <div id="mission-footer"></div>
+            </div>
+            <section id="tab-library" class="tab-content"></section>
+            <section id="tab-knowledge" class="tab-content"></section>
+            <section id="tab-cases" class="tab-content"></section>
+            <section id="tab-admin-users" class="tab-content"></section>
+            <section id="tab-admin-groups" class="tab-content"></section>
+        </main>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+    <div id="toast-container"></div>
+</body>
+</html>

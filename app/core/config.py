@@ -1,0 +1,58 @@
+import os
+import hashlib
+import redis
+from pathlib import Path
+from openai import OpenAI
+
+# Paths
+BASE_DIR = Path(__file__).parent.parent.parent
+PROMPTS_DIR = BASE_DIR / "prompts"
+SCRIPTS_DIR = BASE_DIR / "scripts"
+REPORTS_DIR = BASE_DIR / "reports"
+LIB_DIR = BASE_DIR / "material_library"
+KNOWLEDGE_DIR = BASE_DIR / "knowledge"
+
+# Ensure directories exist
+for d in [SCRIPTS_DIR, REPORTS_DIR, LIB_DIR, KNOWLEDGE_DIR]:
+    d.mkdir(exist_ok=True)
+
+# Redis Configuration
+REDIS_MODE = os.getenv("REDIS_MODE", "standalone")
+REDIS_HOST = os.getenv("REDIS_HOST", "10.160.13.16")
+REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
+MASTER_NAME = os.getenv("REDIS_MASTER_NAME", "mymaster")
+
+if REDIS_MODE == "sentinel":
+    from redis.sentinel import Sentinel
+    sentinels_env = os.getenv("REDIS_SENTINELS", "sentinel1:26379,sentinel2:26379")
+    sentinel_list = []
+    for s in sentinels_env.split(','):
+        parts = s.split(':')
+        if len(parts) == 2:
+            host, port = parts[0], int(parts[1]) # Force conversion to int
+            sentinel_list.append((host, port))
+    # Print for verification
+    print(f"Connecting to Sentinels: {sentinel_list}")
+    
+    sentinel = Sentinel(sentinel_list, socket_timeout=10)
+    redis_client = sentinel.master_for(MASTER_NAME, decode_responses=True)
+else:
+    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+
+# Auth Configuration
+SECRET_KEY = os.getenv("SECRET_KEY", "cyberpunk-secret-key-2026")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 600
+
+# AI Configuration
+client = OpenAI(
+    api_key=os.getenv("OPENAI_API_KEY", "sk-deiISZGhETR2FVM5DLYJiQ"),
+    base_url="https://api.fwb-aiserver.fortinet-us.com/v1"
+)
+
+def load_prompt(filename: str) -> str:
+    path = PROMPTS_DIR / filename
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+def get_file_hash(path: Path):
+    return hashlib.md5(path.read_bytes()).hexdigest()

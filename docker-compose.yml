@@ -1,0 +1,96 @@
+version: '3.8'
+
+services:
+  mymaster:
+    image: redis:7-alpine
+    container_name: mymaster
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend
+
+  redis-replica:
+    image: redis:7-alpine
+    container_name: redis-replica
+    # Force replica to connect to mymaster
+    command: redis-server --replicaof mymaster 6379 --appendonly yes
+    depends_on:
+      mymaster:
+        condition: service_healthy
+    networks:
+      - backend
+
+  sentinel1:
+    image: bitnami/redis-sentinel:latest
+    environment:
+      - REDIS_MASTER_HOST=mymaster
+      - REDIS_MASTER_PORT_NUMBER=6379
+      - REDIS_SENTINEL_MASTER_NAME=mymaster
+      - REDIS_SENTINEL_QUORUM=1
+      - REDIS_SENTINEL_RESOLVE_HOSTNAMES=yes
+    depends_on:
+      - mymaster
+    networks:
+      - backend
+
+  sentinel2:
+    image: bitnami/redis-sentinel:latest
+    environment:
+      - REDIS_MASTER_HOST=mymaster
+      - REDIS_MASTER_PORT_NUMBER=6379
+      - REDIS_SENTINEL_MASTER_NAME=mymaster
+      - REDIS_SENTINEL_QUORUM=1
+      - REDIS_SENTINEL_RESOLVE_HOSTNAMES=yes
+    depends_on:
+      - mymaster
+    networks:
+      - backend
+
+  server:
+    build: .
+    # Slightly increase sleep to ensure sentinel cluster election is complete
+    command: /bin/sh -c "sleep 20 && python main.py"
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_MODE=sentinel
+      - REDIS_SENTINELS=sentinel1:26379,sentinel2:26379
+      - REDIS_MASTER_NAME=mymaster
+    depends_on:
+      mymaster:
+        condition: service_healthy
+      sentinel1:
+        condition: service_started
+    networks:
+      - backend
+    restart: always
+
+  worker:
+    build: .
+    # Also increase sleep
+    command: /bin/sh -c "sleep 25 && celery -A app.core.celery_app worker --loglevel=info -P solo"
+    user: root
+    environment:
+      - REDIS_MODE=sentinel
+      - REDIS_SENTINELS=sentinel1:26379,sentinel2:26379
+      - REDIS_MASTER_NAME=mymaster
+    depends_on:
+      mymaster:
+        condition: service_healthy
+      sentinel1:
+        condition: service_started
+    networks:
+      - backend
+    restart: always
+
+networks:
+  backend:
+
+volumes:
+  data:
+  storage:
+  reports:
