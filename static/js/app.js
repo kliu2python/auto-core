@@ -441,8 +441,66 @@ const AdminPanel = {
     async renderGroups() {
         const container = document.getElementById('admin-groups-content');
         if (!container) return;
-        container.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>Group Name</th><th>Members</th></tr></thead><tbody id="admin-group-table-body"></tbody></table></div>`;
+        container.innerHTML = `
+            <div style="padding: 24px; display: flex; justify-content: flex-end;">
+                <button class="btn btn-blue" onclick="AdminPanel.createGroup()">
+                    <i data-lucide="plus"></i> Create Group
+                </button>
+            </div>
+            <div class="card" style="padding:0; overflow:hidden">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Group Name</th>
+                            <th>Members</th>
+                            <th style="width:100px">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="admin-group-table-body"></tbody>
+                </table>
+            </div>`;
         const groups = await (await fetch('/admin/groups/detail', { headers: Auth.getHeaders() })).json();
-        document.getElementById('admin-group-table-body').innerHTML = groups.map(g => `<tr><td><strong>${g.name}</strong></td><td><span class="badge badge-blue">${g.users.length} Users</span></td></tr>`).join('');
+        document.getElementById('admin-group-table-body').innerHTML = groups.map(g => `
+            <tr>
+                <td><strong>${g.name}</strong></td>
+                <td><span class="badge badge-blue">${g.users.length} Users</span></td>
+                <td>
+                    ${g.name !== 'Global' ? `
+                        <button class="btn btn-red-outline btn-icon-only" title="Delete Group" onclick="AdminPanel.deleteGroup(${g.id}, '${g.name}')">
+                            <i data-lucide="trash-2"></i>
+                        </button>` : ''}
+                </td>
+            </tr>`).join('');
+        lucide.createIcons({ props: { query: '#admin-group-table-body' } });
+    },
+    async createGroup() {
+        UI.prompt('Create New Group', [{ id: 'name', label: 'Group Name', type: 'text', placeholder: 'Enter name...' }], async (vals) => {
+            if (!vals.name) { UI.toast('Name is required', 'error'); return; }
+            const res = await fetch('/admin/groups', { 
+                method: 'POST', 
+                headers: Auth.getHeaders(), 
+                body: JSON.stringify(vals.name) 
+            });
+            if (res.ok) { 
+                UI.toast('Group created', 'success'); 
+                this.renderGroups(); 
+            } else {
+                UI.toast('Failed to create group', 'error');
+            }
+        });
+    },
+    async deleteGroup(gid, name) {
+        UI.confirm(`Delete group "${name}"? This will affect all members.`, async () => {
+            const res = await fetch(`/admin/groups/${gid}`, { 
+                method: 'DELETE', 
+                headers: Auth.getHeaders() 
+            });
+            if (res.ok) { 
+                UI.toast('Group deleted', 'success'); 
+                this.renderGroups(); 
+            } else {
+                UI.toast('Failed to delete group', 'error');
+            }
+        });
     }
 };
