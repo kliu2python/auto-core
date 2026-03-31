@@ -2,11 +2,10 @@ FROM python:3.11-slim
 
 # Install system dependencies (required for Playwright and OpenCV)
 RUN apt-get update && apt-get install -y \
-    docker.io \
     libglib2.0-0 \
     libnss3 \
     libnspr4 \
-    libatk1.0-0 \
+    libatk1.0-0t64 \
     libatk-bridge2.0-0 \
     libcups2 \
     libdrm2 \
@@ -20,7 +19,7 @@ RUN apt-get update && apt-get install -y \
     libxfixes3 \
     libxrandr2 \
     libgbm1 \
-    libpango-1-0-0 \
+    libpango-1.0-0 \
     libcairo2 \
     libasound2 \
     curl \
