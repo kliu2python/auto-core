@@ -1,11 +1,12 @@
 import asyncio
 import json
 import logging
+from datetime import datetime
 from app.core.celery_app import celery_app
 from app.engine.agent import StreamingSupervisor, Planner
 from app.core.config import redis_client
 from app.engine.docker_executor import DockerManager
-from app.core.database import SessionLocal, Task
+from app.core.database import SessionLocal, Task, ScriptRun
 from app.core.logging_config import task_id_var
 
 logger = logging.getLogger("Worker")
@@ -59,11 +60,9 @@ def get_rag_engine():
         _rag_engine_instance.query("warmup", top_n=1)
     return _rag_engine_instance
 
-# Trigger pre-warming when the module is imported by the worker
+# Trigger pre-warming disabled for debugging
 try:
-    if "worker" in str(logging.getLogger().name).lower() or True:
-        # We wrap in a simple check or just call it.
-        # Calling it here means as soon as 'celery worker' starts, it loads.
+    if False:
         import threading
         def warm():
             get_rag_engine()
@@ -102,6 +101,88 @@ def query_knowledge_task(query, session_id):
         error_data = {"status": "failed", "error": str(e), "duration": round(duration, 2)}
         redis_client.set(f"kb:session:{session_id}", json.dumps(error_data), ex=3600)
 
+@celery_app.task(name="execute_direct_script_task")
+def execute_direct_script_task(script_id, run_id):
+    from app.core.config import SCRIPTS_DIR
+    import uuid
+    
+    db = SessionLocal()
+    run = db.query(ScriptRun).get(run_id)
+    if not run:
+        db.close()
+        return
+    
+    # 1. Find the script path
+    script_path = None
+    group_id = None
+    scope_path = None
+    
+    for group_dir in SCRIPTS_DIR.glob("group_*"):
+        for scope in ["shared", "private"]:
+            d = group_dir / scope
+            f = d / f"{script_id}.py"
+            if f.exists():
+                script_path = f
+                group_id = group_dir.name.split('_')[1]
+                scope_path = scope
+                break
+        if script_path: break
+        
+    if not script_path:
+        run.status = "failed"
+        run.logs = "Error: Python script file not found on disk."
+        run.finished_at = datetime.utcnow()
+        db.commit()
+        db.close()
+        return
+
+    # 2. Prepare container
+    exec_id = f"direct_{script_id}_{uuid.uuid4().hex[:4]}"
+    accumulated_logs = ""
+    
+    try:
+        DockerManager.start_container(exec_id)
+        
+        # 3. Copy scripts to container (Workaround for volume mounting issues in DooD)
+        rel_dir = f"scripts/group_{group_id}/{scope_path}"
+        container_script_path = f"/app/{rel_dir}/{script_id}.py"
+        container_json_path = f"/app/{rel_dir}/{script_id}.json"
+        
+        DockerManager.put_file_to_container(exec_id, script_path, container_script_path)
+        
+        json_path = script_path.with_suffix(".json")
+        if json_path.exists():
+            DockerManager.put_file_to_container(exec_id, json_path, container_json_path)
+            
+        assets_dir = script_path.parent / script_id
+        if assets_dir.exists() and assets_dir.is_dir():
+            DockerManager.put_directory_to_container(exec_id, assets_dir, f"/app/{rel_dir}")
+
+        cmd = f"bash -c 'cd /app/{rel_dir} && python3 {script_id}.py'"
+        
+        accumulated_logs += f"--- Starting Direct Execution: {script_id} ---\n"
+        output_gen = DockerManager.run_command_stream(exec_id, cmd)
+        
+        for chunk in output_gen:
+            if chunk:
+                text = chunk.decode('utf-8', errors='ignore')
+                accumulated_logs += text
+                # We update periodically or just at the end? Let's do a periodic sync to DB if needed
+                # For now, just at the end for simplicity, or we could use Redis for live stream
+                redis_client.publish(f"script_run:{run_id}:stream", text)
+                
+        run.status = "completed"
+        accumulated_logs += "\n--- Execution Finished ---"
+    except Exception as e:
+        run.status = "failed"
+        accumulated_logs += f"\n--- Execution Error: {str(e)} ---"
+    finally:
+        run.logs = accumulated_logs
+        run.finished_at = datetime.utcnow()
+        db.commit()
+        db.close()
+        DockerManager.stop_container(exec_id)
+
 @celery_app.task(name="execute_automation_task")
 def execute_automation_task(url, goal, group_id, plan_data, task_id):
     token = task_id_var.set(task_id)
@@ -115,19 +196,48 @@ def execute_automation_task(url, goal, group_id, plan_data, task_id):
         supervisor = StreamingSupervisor(task_id=task_id, on_step=on_step)
         redis_client.hset(f"task:{task_id}", mapping={"status": "running"})
         
+        # Fetch credentials from database
+        email_creds = None
+        db = SessionLocal()
+        try:
+            task = db.query(Task).filter(Task.id == task_id).first()
+            if task and task.credential:
+                # Prepare credentials for supervisor
+                email_creds = {
+                    "u": task.credential.username,
+                    "p": task.credential.password,
+                    "eu": task.credential.email_user,
+                    "ep": task.credential.email_pass
+                }
+                logger.info(f"Loaded credentials from vault: {task.credential.name}")
+        except Exception as e:
+            logger.error(f"Error loading credentials: {e}")
+        finally:
+            db.close()
+
         try:
             logger.info("Entering container orchestration loop.")
-            await supervisor.run_execution(url=url, goal=goal, plan=plan_data)
+            await supervisor.run_execution(url=url, goal=goal, plan=plan_data, group_id=group_id, email_creds=email_creds)
             
             db = SessionLocal()
             t = db.query(Task).filter(Task.id == task_id).first()
-            if t: t.status = "completed"; db.commit()
+            if t: 
+                t.status = "completed"
+                t.finished_at = datetime.utcnow()
+                db.commit()
             db.close()
             
             redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "completed", "task_id": task_id}))
             logger.info("Execution sequence complete.")
         except Exception as e:
             logger.error(f"Execution failed: {str(e)}")
+            db = SessionLocal()
+            t = db.query(Task).filter(Task.id == task_id).first()
+            if t:
+                t.status = "failed"
+                t.finished_at = datetime.utcnow()
+                db.commit()
+            db.close()
             redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e)}))
         finally:
             DockerManager.stop_container(task_id)

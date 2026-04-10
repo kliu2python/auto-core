@@ -29,16 +29,23 @@ const Register = {
             if (res.ok) {
                 const groups = await res.json();
                 const select = document.getElementById('group-select');
-                groups.forEach(g => {
-                    // Filter out Global and Default groups
+                const validGroups = groups.filter(g => {
                     const nameLower = g.name.toLowerCase();
-                    if (nameLower !== 'global' && nameLower !== 'default') {
+                    return nameLower !== 'global' && nameLower !== 'default';
+                });
+
+                if (validGroups.length === 0) {
+                    const opt = select.querySelector('option');
+                    opt.textContent = "NO GROUPS AVAILABLE";
+                    select.disabled = true;
+                } else {
+                    validGroups.forEach(g => {
                         const opt = document.createElement('option');
                         opt.value = g.id;
                         opt.textContent = g.name;
                         select.appendChild(opt);
-                    }
-                });
+                    });
+                }
             }
         } catch (err) {
             console.error("Failed to load groups", err);

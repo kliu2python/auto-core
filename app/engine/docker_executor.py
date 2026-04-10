@@ -8,44 +8,118 @@ from pathlib import Path
 logger = logging.getLogger("DockerExecutor")
 
 # Core Fix: Rename variable to avoid conflict with config.client
-try:
-    docker_sdk_client = docker.from_env()
-except Exception as e:
-    logger.error(f"Failed to connect to Docker Daemon: {e}")
-    docker_sdk_client = None
+def get_docker_client():
+    try:
+        return docker.from_env()
+    except Exception as e:
+        logger.error(f"Failed to connect to Docker Daemon: {e}")
+        return None
+
+docker_sdk_client = get_docker_client()
 
 IMAGE_NAME = "automation-factory-executor"
 
 class DockerManager:
     @staticmethod
+    def _get_network():
+        """Try to detect the current docker network if running inside one."""
+        try:
+            client = get_docker_client()
+            if not client: return None
+            # If we are in a container, we can try to find our own network
+            hostname = os.uname()[1]
+            try:
+                me = client.containers.get(hostname)
+                networks = me.attrs['NetworkSettings']['Networks']
+                if networks:
+                    return list(networks.keys())[0]
+            except:
+                pass
+        except:
+            pass
+        return None
+
+    @staticmethod
     def start_container(task_id: str):
+        global docker_sdk_client
+        if not docker_sdk_client:
+            docker_sdk_client = get_docker_client()
         if not docker_sdk_client: raise RuntimeError("Docker Daemon unreachable")
+        
         container_name = f"exec_{task_id}"
+        network = DockerManager._get_network()
+        
         try:
             container = docker_sdk_client.containers.get(container_name)
             if container.status != "running":
                 container.start()
             return container
         except docker.errors.NotFound:
-            logger.info(f"Starting container: {container_name}")
+            logger.info(f"Starting container: {container_name} on network: {network}")
             return docker_sdk_client.containers.run(
                 IMAGE_NAME,
                 name=container_name,
                 detach=True,
-                remove=True,
-                tty=True
+                remove=False,
+                tty=True,
+                network=network,
+                shm_size="2g"
             )
 
     @staticmethod
     def run_command(task_id: str, cmd: str):
+        global docker_sdk_client
+        if not docker_sdk_client:
+            docker_sdk_client = get_docker_client()
+        if not docker_sdk_client: raise RuntimeError("Docker Daemon unreachable")
+        
+        container_name = f"exec_{task_id}"
+        try:
+            container = docker_sdk_client.containers.get(container_name)
+            if container.status != "running":
+                # Check why it's not running
+                exit_info = container.attrs.get('State', {})
+                exit_code = exit_info.get('ExitCode', 'unknown')
+                error_msg = exit_info.get('Error', '')
+                raise RuntimeError(f"Execution container exited unexpectedly (Code: {exit_code}). Error: {error_msg}")
+            
+            logger.info(f"[Docker:{task_id}] CMD: {cmd}")
+            exit_code, output = container.exec_run(cmd)
+            
+            # If the command itself failed critically (e.g. agent-browser crashed)
+            if exit_code is not None and exit_code != 0 and "agent-browser" in cmd:
+                # We only raise for automation tool failures, some shell commands might return non-zero normally
+                logger.warning(f"[Docker:{task_id}] Command returned non-zero exit code: {exit_code}")
+            
+            return output.decode('utf-8')
+        except docker.errors.NotFound:
+            raise RuntimeError(f"Execution container {container_name} not found.")
+        except Exception as e:
+            logger.error(f"[Docker:{task_id}] Command execution failed: {e}")
+            raise e
+
+    @staticmethod
+    def run_command_stream(task_id: str, cmd: str):
+        global docker_sdk_client
+        if not docker_sdk_client:
+            docker_sdk_client = get_docker_client()
+        if not docker_sdk_client: raise RuntimeError("Docker Daemon unreachable")
+        
         container_name = f"exec_{task_id}"
         container = docker_sdk_client.containers.get(container_name)
-        logger.info(f"[Docker:{task_id}] CMD: {cmd}")
-        exit_code, output = container.exec_run(cmd)
-        return output.decode('utf-8')
+        
+        logger.info(f"[Docker:Stream:{task_id}] CMD: {cmd}")
+        # exec_run with stream=True returns a generator of output chunks
+        exit_code, output = container.exec_run(cmd, stream=True)
+        return output
 
     @staticmethod
     def get_file_from_container(task_id: str, container_path: str, local_path: Path):
+        global docker_sdk_client
+        if not docker_sdk_client:
+            docker_sdk_client = get_docker_client()
+        if not docker_sdk_client: raise RuntimeError("Docker Daemon unreachable")
+        
         container_name = f"exec_{task_id}"
         container = docker_sdk_client.containers.get(container_name)
         
@@ -61,7 +135,52 @@ class DockerManager:
             local_path.write_bytes(content)
 
     @staticmethod
+    def put_file_to_container(task_id: str, local_path: Path, container_path: str):
+        global docker_sdk_client
+        if not docker_sdk_client:
+            docker_sdk_client = get_docker_client()
+        if not docker_sdk_client: raise RuntimeError("Docker Daemon unreachable")
+        
+        container_name = f"exec_{task_id}"
+        container = docker_sdk_client.containers.get(container_name)
+        
+        # Create a tar archive of the local file
+        tar_stream = io.BytesIO()
+        with tarfile.open(fileobj=tar_stream, mode='w') as tar:
+            tar.add(str(local_path), arcname=os.path.basename(container_path))
+        tar_stream.seek(0)
+        
+        # Put the archive into the container
+        dest_dir = os.path.dirname(container_path)
+        # Ensure destination directory exists in container
+        container.exec_run(f"mkdir -p {dest_dir}")
+        container.put_archive(dest_dir, tar_stream)
+
+    @staticmethod
+    def put_directory_to_container(task_id: str, local_dir: Path, container_dest_dir: str):
+        global docker_sdk_client
+        if not docker_sdk_client:
+            docker_sdk_client = get_docker_client()
+        if not docker_sdk_client: raise RuntimeError("Docker Daemon unreachable")
+        
+        container_name = f"exec_{task_id}"
+        container = docker_sdk_client.containers.get(container_name)
+        
+        tar_stream = io.BytesIO()
+        with tarfile.open(fileobj=tar_stream, mode='w') as tar:
+            tar.add(str(local_dir), arcname=os.path.basename(local_dir))
+        tar_stream.seek(0)
+        
+        container.exec_run(f"mkdir -p {container_dest_dir}")
+        container.put_archive(container_dest_dir, tar_stream)
+
+    @staticmethod
     def stop_container(task_id: str):
+        global docker_sdk_client
+        if not docker_sdk_client:
+            docker_sdk_client = get_docker_client()
+        if not docker_sdk_client: return # Can't stop if client is not available
+
         try:
             container = docker_sdk_client.containers.get(f"exec_{task_id}")
             container.stop()

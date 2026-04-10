@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, Boolean, ForeignKey, Table, Text
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, Boolean, ForeignKey, Table, Text, LargeBinary
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from datetime import datetime
@@ -25,6 +25,7 @@ class Group(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     users = relationship("User", secondary=user_groups, back_populates="groups")
     tasks = relationship("Task", back_populates="group")
+    credentials = relationship("Credential", back_populates="group")
 
 class User(Base):
     __tablename__ = "users"
@@ -36,6 +37,19 @@ class User(Base):
     groups = relationship("Group", secondary=user_groups, back_populates="users")
     tasks = relationship("Task", back_populates="creator")
 
+class Credential(Base):
+    __tablename__ = "credentials"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, index=True) # e.g., "FortiGate Prod"
+    username = Column(String)
+    password = Column(String) 
+    email_user = Column(String, nullable=True) # Optional for OTP
+    email_pass = Column(String, nullable=True) # Optional for OTP
+    group_id = Column(Integer, ForeignKey("groups.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    group = relationship("Group", back_populates="credentials")
+
 class Task(Base):
     __tablename__ = "tasks"
     id = Column(String, primary_key=True) # task_xxxx
@@ -46,19 +60,83 @@ class Task(Base):
     is_public = Column(Boolean, default=False)
     generation_mode = Column(String, default="fuzzy") # fuzzy or precise
     created_at = Column(DateTime, default=datetime.utcnow)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
     
     creator_id = Column(Integer, ForeignKey("users.id"))
     group_id = Column(Integer, ForeignKey("groups.id"))
+    credential_id = Column(Integer, ForeignKey("credentials.id"), nullable=True)
     
     creator = relationship("User", back_populates="tasks")
     group = relationship("Group", back_populates="tasks")
+    credential = relationship("Credential")
+
+class Issue(Base):
+    __tablename__ = "issues"
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String, index=True)
+    content = Column(Text)
+    status = Column(String, default="new") # new, assigned, denied, completed
+    issue_type = Column(String, default="bug") # bug, feature, question
+    priority = Column(String, default="medium") # low, medium, high, critical
+    fix_schedule = Column(String, nullable=True) # e.g. "v1.1", "2026-Q2"
+    created_at = Column(DateTime, default=datetime.utcnow)
+    finished_at = Column(DateTime, nullable=True)
+    
+    creator_id = Column(Integer, ForeignKey("users.id"))
+    creator = relationship("User")
+    replies = relationship("IssueReply", back_populates="issue", cascade="all, delete-orphan")
+    attachments = relationship("Attachment", back_populates="issue", cascade="all, delete-orphan")
+
+class Attachment(Base):
+    __tablename__ = "attachments"
+    id = Column(Integer, primary_key=True, index=True)
+    issue_id = Column(Integer, ForeignKey("issues.id"))
+    filename = Column(String)
+    content_type = Column(String)
+    data = Column(LargeBinary)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    issue = relationship("Issue", back_populates="attachments")
+
+class IssueReply(Base):
+    __tablename__ = "issue_replies"
+    id = Column(Integer, primary_key=True, index=True)
+    issue_id = Column(Integer, ForeignKey("issues.id"))
+    user_id = Column(Integer, ForeignKey("users.id"))
+    content = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    issue = relationship("Issue", back_populates="replies")
+    user = relationship("User")
+
+class ScriptRun(Base):
+    __tablename__ = "script_runs"
+    id = Column(Integer, primary_key=True, index=True)
+    script_id = Column(String, index=True)
+    status = Column(String, default="running") # running, completed, failed
+    logs = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    finished_at = Column(DateTime, nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    user = relationship("User")
 
 def init_db():
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
-    if not db.query(Group).filter(Group.name == "Global").first():
-        db.add(Group(name="Global"))
+    global_group = db.query(Group).filter(Group.name == "Global").first()
+    if not global_group:
+        global_group = Group(name="Global")
+        db.add(global_group)
         db.commit()
+        db.refresh(global_group)
+    
+    # Auto-enroll admin to Global group
+    admin = db.query(User).filter(User.role == "admin").first()
+    if admin and global_group not in admin.groups:
+        admin.groups.append(global_group)
+        db.commit()
+    
     db.close()
 
 def get_db():

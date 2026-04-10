@@ -65,6 +65,17 @@ services:
         condition: service_healthy
       sentinel1:
         condition: service_started
+    volumes:
+      - ./factory.db:/app/factory.db
+      - ./storage:/app/storage
+      - ./reports:/app/reports
+      - ./material_library:/app/material_library
+      - ./static:/app/static
+      - ./app:/app/app
+      - ./prompts:/app/prompts
+      - ./main.py:/app/main.py
+      - ./scripts:/app/scripts
+      - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - backend
     restart: always
@@ -83,9 +94,29 @@ services:
         condition: service_healthy
       sentinel1:
         condition: service_started
+    volumes:
+      - ./factory.db:/app/factory.db
+      - ./storage:/app/storage
+      - ./reports:/app/reports
+      - ./material_library:/app/material_library
+      - ./static:/app/static
+      - ./app:/app/app
+      - ./prompts:/app/prompts
+      - ./main.py:/app/main.py
+      - ./scripts:/app/scripts
+      - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - backend
     restart: always
+
+  executor:
+    build:
+      context: .
+      dockerfile: Dockerfile.executor
+    image: automation-factory-executor
+    command: ["echo", "Executor image ready"]
+    networks:
+      - backend
 
 networks:
   backend:

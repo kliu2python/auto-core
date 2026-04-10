@@ -1,99 +1,76 @@
 # AI Automation Factory (ai-gui-auto-core)
 
-A decoupled, AI-driven GUI automation framework that leverages multimodal LLMs for visual perception, strategic planning, and autonomous execution. The system provides an interactive environment for generating and running visual-based test scripts with a focus on technical transparency and resilience.
-
 ## Overview
+The AI Automation Factory is a decoupled, AI-driven GUI automation framework. It utilizes multimodal Large Language Models (LLMs) for visual perception, strategic planning, and autonomous execution. The system is designed to automate complex GUI tasks without relying on brittle DOM selectors by leveraging computer vision and AI reasoning.
 
-The **AI Automation Factory** is designed for QA Engineers to automate complex GUI tasks without relying on brittle DOM selectors. By using AI-driven coordinate mapping and OpenCV-based material matching, it creates robust automation that "sees" the interface much like a human does.
+## Core Features
 
-### Key Features
+### Autonomous Agent Loop
+- Planner: Generates high-level strategic plans based on user-defined goals and environmental context.
+- Thinker: Performs multimodal AI reasoning to decide actions based on live visual state captures and screenshots.
+- Supervisor: Orchestrates the execution loop between the host system and isolated browser environments.
+- Prosecutor: Validates execution results against expected outcomes to ensure mission success.
 
-*   **Visual-First Automation:** Minimizes reliance on HTML/DOM by using computer vision and AI reasoning.
-*   **Supervisor-Thinker-Prosecutor Loop:**
-    *   **Supervisor:** Orchestrates the high-level mission and manages the execution flow.
-    *   **Thinker:** Analyzes visual states to decide the next action (click, type, scroll, etc.).
-    *   **Prosecutor:** Validates the outcome of each step against the mission goals.
-*   **Precision RAG Engine:** Integrates a Retrieval-Augmented Generation (RAG) system to provide the AI with deep product knowledge, ensuring accurate interactions with complex enterprise software.
-*   **Material Library:** A systematic repository for reusable UI components, enabling stable cross-environment identification.
-*   **Automatic Script Generation:** Converts successful AI-led executions into reusable `pytest` scripts.
-*   **Scalable Architecture:** Built with FastAPI, Celery for asynchronous tasking, and Redis Sentinel for high-availability state management.
+### Mission Control and Orchestration
+- Mission Dashboard: Real-time tracking of all automation tasks with status updates (Planning, Running, Completed, Failed).
+- Mission Sharing: Ability to share specific missions with other members of the same organization group by toggling public visibility.
+- Strategic Audit: Users can review and modify AI-generated plans before execution begins.
+- Live Execution Streaming: WebSocket-based live logs and screenshot streaming during the execution phase.
 
-## Architecture
+### Knowledge and RAG Integration
+- RAG Engine: Knowledge retrieval system using LlamaIndex and BM25 to provide product-specific context (e.g., FortiOS or FortiIsolator documentation).
+- Knowledge Assistant: A chat interface for querying technical documentation to assist in mission planning.
+- Library Management: Browser-based access to stored markdown documentation used by the AI engine.
 
-The system operates in a decoupled 4-layer architecture:
-1.  **Driver:** Playwright-based browser control running within isolated Docker containers.
-2.  **Service:** FastAPI backend handling task orchestration, RAG retrieval, and Material Library management.
-3.  **API:** RESTful and WebSocket endpoints for real-time interaction and observation.
-4.  **SDK/CLI:** Integrated tools for generating and running visual-based test scripts.
+### Material Registry and Workshop
+- UI Component Library: A repository of UI patterns and component images used for template matching and visual recognition.
+- Mission Composer: A visual workshop where users can build automation flows by dragging and dropping UI components, tools, and macros.
+- Automated Material Capture: Ability to save specific UI elements from execution reports directly into the group library for future use.
 
-## Technology Stack
+### Security and Asset Management
+- Credentials Vault: Secure management of product credentials partitioned by user groups.
+- Group-Based RBAC: Role-Based Access Control ensuring users only access missions, assets, and credentials within their assigned groups.
+- Case Archive: Conversion of successful execution timelines into reusable Python scripts and archived test cases.
 
-*   **Backend:** FastAPI (Python 3.11+)
-*   **Task Queue:** Celery + Redis (Sentinel Mode)
-*   **AI Models:** OpenAI Multimodal (Vision-enabled)
-*   **Vision Engine:** OpenCV + Playwright
-*   **Knowledge Base:** LlamaIndex + BM25 Retrieval
-*   **Containerization:** Docker + Docker Compose
+### Visual Architecture
+- Optimized Layout: Enhanced UI width for wide-screen monitors (up to 1800px) to maximize effective data display.
+- Multimodal History: Detailed execution reports including thought processes, action decisions, and visual snapshots for every step.
 
-## Getting Started
+## Technical Stack
+- Backend: FastAPI (Python 3.11+)
+- Task Queue: Celery with Redis (Sentinel Mode supported)
+- Database: SQLAlchemy with SQLite support
+- Vision and Browser: OpenCV and Playwright
+- AI Integration: OpenAI Multimodal API or compatible custom endpoints
+- Knowledge Retrieval: LlamaIndex with BM25 reranking
 
-### Prerequisites
+## System Components
 
-*   Python 3.11+
-*   Docker & Docker Compose
-*   OpenAI API Key (configured in environment)
+### FastAPI Backend (app/api/)
+Handles RESTful API requests and WebSocket connections for task orchestration and real-time observation.
 
-### Installation
+### Celery Worker (app/engine/worker.py)
+Processes asynchronous tasks including AI planning, automation execution, and RAG-based knowledge querying.
 
-1.  **Clone the repository:**
-    ```bash
-    git clone https://github.com/your-repo/ai-gui-auto-core.git
-    cd ai-gui-auto-core
-    ```
+### Docker Executor (app/engine/docker_executor.py)
+Manages isolated automation-factory-executor containers to provide safe and scalable browser environments.
 
-2.  **Install local dependencies (for development):**
-    ```bash
-    pip install -r requirements.txt
-    playwright install chromium
-    ```
+## Installation and Execution
 
-3.  **Configure environment:**
-    Create a `.env` file or export the following:
-    ```bash
-    OPENAI_API_KEY=your_key_here
-    REDIS_MODE=sentinel
-    REDIS_SENTINELS=sentinel1:26379,sentinel2:26379
-    ```
+### Dependencies
+1. Install Python requirements: pip install -r requirements.txt
+2. Install Playwright browser engines: playwright install chromium
 
-### Running with Docker Compose
+### Environment Variables
+Ensure OPENAI_API_KEY and REDIS_URL are correctly configured in the environment or .env file.
 
-The easiest way to start the entire stack is using Docker Compose:
-
-```bash
-docker-compose up --build
-```
-
-This will start:
-*   **mymaster/redis-replica:** Primary-replica Redis setup.
-*   **sentinel1/sentinel2:** High-availability monitors for Redis.
-*   **server:** The FastAPI backend (accessible at `http://localhost:8000`).
-*   **worker:** The Celery worker for AI planning and execution.
-
-## Usage
-
-1.  **Access the Dashboard:** Open `http://localhost:8000` to access the technical UI.
-2.  **Define a Mission:** Enter a target URL and a goal (e.g., "Login and create a new firewall policy").
-3.  **AI Planning:** The system will generate a multi-step strategic plan.
-4.  **Review & Execute:** Review the plan and click "Execute". Watch the AI-driven container perform the task in real-time via the WebSocket feed.
-5.  **Export Script:** Once complete, export the execution as a `pytest` script for integration into your CI/CD pipeline.
+### Running the Stack
+- Full Stack with Docker: docker-compose up --build
+- Backend Only: python main.py
+- Worker Only: celery -A app.core.celery_app worker --loglevel=info -P solo
 
 ## Development Conventions
-
-*   **PEP8 Compliance:** All Python code must strictly adhere to PEP8 with an 80-character line limit.
-*   **Logging:** Use the enhanced tracing system (Trace IDs and Task IDs) for all backend logs.
-*   **Prompts:** Update system reasoning by modifying markdown files in the `prompts/` directory.
-*   **Testing:** New features should be validated through the integrated `pytest` runner.
-
-## License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
+- Line Limit: 80 characters (PEP8 compliant)
+- Type Hinting: Mandatory for all function signatures
+- Logging: Use the established tracing system with task_id context
+- Testing: All new features and bug fixes must be accompanied by unit or integration tests

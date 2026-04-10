@@ -3,10 +3,12 @@ import uuid
 import asyncio
 import shutil
 import base64
+import os
 from datetime import datetime
 from typing import Optional, List
 from pathlib import Path
-from fastapi import APIRouter, WebSocket, Body, WebSocketDisconnect, Depends, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, WebSocket, Body, WebSocketDisconnect, Depends, HTTPException, status, BackgroundTasks, File, UploadFile, Form
+from fastapi.responses import Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import jwt
 from sqlalchemy.orm import Session
@@ -16,14 +18,13 @@ from app.engine.agent import StreamingSupervisor
 from app.engine.agent.planner import Planner
 from app.engine.worker import execute_automation_task
 from app.engine.library import sync_library
+from app.engine.docker_executor import DockerManager
 from app.core.config import SCRIPTS_DIR, LIB_DIR, KNOWLEDGE_DIR, REPORTS_DIR, SECRET_KEY, ALGORITHM, redis_client
 from app.core.auth import verify_password, get_password_hash, create_access_token, get_user
-from app.core.database import get_db, User, Group, Task
+from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
-
-active_tasks = {}
 
 # --- Auth Dependencies ---
 async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
@@ -37,17 +38,132 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
 def check_admin(user: User):
     if user.role != "admin": raise HTTPException(status_code=403)
 
+# --- Issue Collection (Community) ---
+@router.get("/issues")
+async def list_issues(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    issues = db.query(Issue).order_by(Issue.created_at.desc()).all()
+    return [{
+        "id": i.id,
+        "title": i.title,
+        "content": i.content,
+        "status": i.status,
+        "type": i.issue_type,
+        "priority": i.priority,
+        "fix_schedule": i.fix_schedule,
+        "created_at": i.created_at.isoformat(),
+        "finished_at": i.finished_at.isoformat() if i.finished_at else None,
+        "creator": i.creator.username,
+        "attachments": [{
+            "id": a.id,
+            "filename": a.filename,
+            "content_type": a.content_type
+        } for a in i.attachments],
+        "replies": [{
+            "id": r.id,
+            "user": r.user.username,
+            "content": r.content,
+            "created_at": r.created_at.isoformat()
+        } for r in i.replies]
+    } for i in issues]
+
+@router.post("/issues")
+async def create_issue(
+    title: str = Form(...), 
+    content: str = Form(...), 
+    issue_type: str = Form("bug"), 
+    priority: str = Form("medium"), 
+    files: List[UploadFile] = File(None),
+    db: Session = Depends(get_db), 
+    current_user: User = Depends(get_current_user)
+):
+    new_issue = Issue(title=title, content=content, issue_type=issue_type, priority=priority, creator_id=current_user.id)
+    db.add(new_issue)
+    db.flush() # Get issue ID
+    
+    if files:
+        for file in files:
+            if not file.filename: continue
+            content = await file.read()
+            attachment = Attachment(
+                issue_id=new_issue.id,
+                filename=file.filename,
+                content_type=file.content_type,
+                data=content
+            )
+            db.add(attachment)
+            
+    db.commit()
+    return {"status": "success"}
+
+@router.get("/attachments/{attachment_id}")
+async def get_attachment(attachment_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    attachment = db.query(Attachment).get(attachment_id)
+    if not attachment: raise HTTPException(status_code=404)
+    
+    return Response(
+        content=attachment.data,
+        media_type=attachment.content_type,
+        headers={"Content-Disposition": f"inline; filename={attachment.filename}"}
+    )
+
+@router.put("/issues/{issue_id}/admin_update")
+async def admin_update_issue(issue_id: int, status: Optional[str] = Body(None), priority: Optional[str] = Body(None), schedule: Optional[str] = Body(None), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    check_admin(current_user)
+    issue = db.query(Issue).get(issue_id)
+    if not issue: raise HTTPException(status_code=404)
+    
+    if status: 
+        issue.status = status
+        if status == "completed" and not issue.finished_at:
+            issue.finished_at = datetime.utcnow()
+        elif status != "completed":
+            issue.finished_at = None
+            
+    if priority: issue.priority = priority
+    if schedule is not None: issue.fix_schedule = schedule
+    
+    db.commit()
+    return {"status": "success"}
+
+@router.post("/issues/{issue_id}/reply")
+async def reply_to_issue(issue_id: int, content: str = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    issue = db.query(Issue).get(issue_id)
+    if not issue: raise HTTPException(status_code=404)
+    new_reply = IssueReply(issue_id=issue_id, user_id=current_user.id, content=content)
+    db.add(new_reply); db.commit(); return {"status": "success"}
+
+@router.put("/issues/{issue_id}/status")
+async def update_issue_status(issue_id: int, status: str = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    check_admin(current_user)
+    issue = db.query(Issue).get(issue_id)
+    if not issue: raise HTTPException(status_code=404)
+    issue.status = status; db.commit(); return {"status": "success"}
+
+@router.delete("/issues/{issue_id}")
+async def delete_issue(issue_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    issue = db.query(Issue).get(issue_id)
+    if not issue: raise HTTPException(status_code=404)
+    if issue.creator_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403)
+    db.delete(issue); db.commit(); return {"status": "success"}
+
 # --- Auth & Groups ---
 @router.post("/token")
 async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == form_data.username).first()
-    if not user or not verify_password(form_data.password, user.hashed_password):
-        raise HTTPException(status_code=400)
+    if not user:
+        raise HTTPException(status_code=400, detail="User not found")
+    if not verify_password(form_data.password, user.hashed_password):
+        raise HTTPException(status_code=400, detail="Incorrect password")
     return {"access_token": create_access_token(data={"sub": user.username}), "token_type": "bearer", "role": user.role}
 
 @router.get("/groups/list")
-async def list_groups(db: Session = Depends(get_db)):
-    return [{"id": g.id, "name": g.name} for g in db.query(Group).all()]
+async def list_groups(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Users should only see groups they belong to, admins see all except Global
+    if current_user.role == "admin":
+        return [{"id": g.id, "name": g.name} for g in db.query(Group).filter(Group.name != "Global").all()]
+    else:
+        return [{"id": g.id, "name": g.name} for g in current_user.groups if g.name != "Global"]
 
 @router.post("/register")
 def register(u: str = Body(...), p: str = Body(...), g_ids: list = Body([]), db: Session = Depends(get_db)):
@@ -63,10 +179,28 @@ def register(u: str = Body(...), p: str = Body(...), g_ids: list = Body([]), db:
     return {"status": "success"}
 
 @router.post("/tasks")
-async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int = Body(...), is_public: bool = Body(False), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int = Body(...), credential_id: Optional[int] = Body(None), is_public: bool = Body(False), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Authorization Check: Ensure user belongs to the group OR is admin
+    user_group_ids = [g.id for g in current_user.groups]
+    if current_user.role != "admin" and group_id not in user_group_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to create a mission in this group."
+        )
+
     # 1. Immediately create PENDING record
     task_id = f"task_{uuid.uuid4().hex[:8]}"
-    new_task = Task(id=task_id, url=url, goal=goal, group_id=group_id, creator_id=current_user.id, status="planning", is_public=is_public, generation_mode=generation_mode)
+    new_task = Task(
+        id=task_id, 
+        url=url, 
+        goal=goal, 
+        group_id=group_id, 
+        credential_id=credential_id,
+        creator_id=current_user.id, 
+        status="planning", 
+        is_public=is_public, 
+        generation_mode=generation_mode
+    )
     db.add(new_task); db.commit()
     
     # 2. Asynchronously send to MQ for AI plan generation
@@ -88,31 +222,47 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
                 (Task.is_public == True) & (Task.group_id.in_(group_ids))
             )
         ).all()
-    return [{"id": t.id, "goal": t.goal, "status": t.status, "creator": t.creator.username, "group": t.group.name, "is_mine": t.creator_id == current_user.id, "created_at": t.created_at.isoformat(), "is_public": t.is_public} for t in tasks]
+    return [{"id": t.id, "goal": t.goal, "status": t.status, "creator": t.creator.username, "group": t.group.name, "is_mine": t.creator_id == current_user.id, "created_at": t.created_at.isoformat(), "started_at": t.started_at.isoformat() if t.started_at else None, "finished_at": t.finished_at.isoformat() if t.finished_at else None, "is_public": t.is_public} for t in tasks]
 
 @router.get("/tasks/{task_id}")
 async def get_task_detail(task_id: str, db: Session = Depends(get_db)):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task: raise HTTPException(status_code=404)
-    return {"id": task.id, "url": task.url, "goal": task.goal, "status": task.status, "plan": json.loads(task.plan) if task.plan else None, "is_public": task.is_public}
+    return {"id": task.id, "url": task.url, "goal": task.goal, "status": task.status, "plan": json.loads(task.plan) if task.plan else None, "is_public": task.is_public, "started_at": task.started_at.isoformat() if task.started_at else None, "finished_at": task.finished_at.isoformat() if task.finished_at else None}
+
+@router.put("/tasks/{task_id}/share")
+async def share_task(task_id: str, is_public: bool = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task: raise HTTPException(status_code=404)
+    if task.creator_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized to share this mission")
+    
+    task.is_public = is_public
+    db.commit()
+    return {"status": "success", "is_public": task.is_public}
 
 @router.post("/tasks/{task_id}/execute")
 async def run_task(task_id: str, plan_data: dict = Body(...), db: Session = Depends(get_db)):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task: raise HTTPException(status_code=404)
-    task.status = "running"; task.plan = json.dumps(plan_data); db.commit()
+    task.status = "running"; task.plan = json.dumps(plan_data); 
+    task.started_at = datetime.utcnow()
+    db.commit()
     execute_automation_task.delay(task.url, task.goal, task.group_id, plan_data, task.id)
     return {"status": "dispatched"}
 
 @router.get("/tasks/{task_id}/report")
-async def get_task_report(task_id: str, current_user: User = Depends(get_current_user)):
+async def get_task_report(task_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task: raise HTTPException(status_code=404)
+    
     task_dir = REPORTS_DIR / task_id
     if not task_dir.exists():
         return {"history": []}
     
     history = []
-    # We look for files matching step_{i}_pre.png and try to find matching metadata if we had any
-    # For now, let's reconstruct based on the saved images in the folder
+    # Reconstruct based on the saved images in the folder
+    # Step images are named step_{global_counter}_pre.png
     images = sorted(list(task_dir.glob("step_*_pre.png")), key=lambda x: int(x.name.split('_')[1]))
     
     for img_path in images:
@@ -122,23 +272,193 @@ async def get_task_report(task_id: str, current_user: User = Depends(get_current
         # Try to read matching decision JSON
         thought = "N/A"
         action = f"Step {int(step_num)+1}"
+        plan_step_desc = "Visual state capture"
         json_path = task_dir / f"step_{step_num}_decision.json"
+        
         if json_path.exists():
             try:
                 data = json.loads(json_path.read_text(encoding="utf-8"))
                 thought = data.get("thought", data.get("explanation", "N/A"))
-                action = f"{data.get('action')} -> {data.get('element_name')}"
+                action = f"{data.get('action')} -> {data.get('element_name') or data.get('element_ref') or 'N/A'}"
             except: pass
+
+        crop_path = f"elements/step_{step_num}_crop.png"
+        has_crop = (task_dir / crop_path).exists()
 
         history.append({
             "action": action,
-            "desc": f"Visual state captured at step {step_num}",
+            "desc": plan_step_desc,
             "thought": thought,
             "screenshot": b64_data,
+            "has_crop": has_crop,
+            "step_num": step_num,
             "timestamp": datetime.fromtimestamp(img_path.stat().st_mtime).strftime("%H:%M:%S")
         })
     
     return {"history": history}
+
+@router.delete("/scripts/{script_id}")
+async def delete_script(script_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Search for the script in all group directories
+    deleted = False
+    for group_dir in SCRIPTS_DIR.glob("group_*"):
+        for scope in ["shared", "private"]:
+            d = group_dir / scope
+            if scope == "private": d = d / current_user.username
+            f = d / f"{script_id}.json"
+            if f.exists():
+                # Delete associated python script
+                py_f = f.with_suffix(".py")
+                if py_f.exists(): py_f.unlink()
+                # Delete associated asset directory
+                asset_dir = d / script_id
+                if asset_dir.exists() and asset_dir.is_dir():
+                    shutil.rmtree(asset_dir)
+                f.unlink()
+                deleted = True
+                break
+        if deleted: break
+    
+    if not deleted: raise HTTPException(status_code=404, detail="Script not found")
+    return {"status": "success"}
+
+@router.post("/tasks/{task_id}/save_case")
+async def save_task_as_case(task_id: str, data: dict = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task: raise HTTPException(status_code=404)
+    
+    script_uuid = uuid.uuid4().hex[:8]
+    script_id = f"script_{script_uuid}"
+    
+    # Target directory: group-specific shared scripts
+    base_dir = SCRIPTS_DIR / f"group_{task.group_id}" / "shared"
+    case_dir = base_dir / script_id
+    case_dir.mkdir(parents=True, exist_ok=True)
+    
+    case_name = data.get("name", f"Archived Case {task_id}")
+    steps = data.get("steps", [])
+    
+    # Copy images and prepare steps
+    refined_steps = []
+    for i, s in enumerate(steps):
+        step_data = {
+            "step_number": i + 1,
+            "description": s["description"],
+            "action": s.get("action", "click"), # We need to pass this from frontend
+            "element_name": s.get("element_name"),
+            "expected_result": "Success"
+        }
+        # If this step has a crop, copy it to the case folder
+        # step_num here refers to the original global counter in the report
+        orig_step_num = s.get("step_num")
+        if orig_step_num is not None:
+            src_crop = REPORTS_DIR / task_id / "elements" / f"step_{orig_step_num}_crop.png"
+            if src_crop.exists():
+                dest_crop = case_dir / f"step_{i}.png"
+                shutil.copy(src_crop, dest_crop)
+                step_data["crop_image"] = f"step_{i}.png"
+        
+        refined_steps.append(step_data)
+
+    case_data = {
+        "task_id": script_id,
+        "goal": case_name,
+        "url": task.url,
+        "group_id": task.group_id,
+        "group_name": task.group.name,
+        "creator": current_user.username,
+        "plan": {"test_case_name": case_name, "steps": refined_steps},
+        "created_at": datetime.utcnow().isoformat()
+    }
+    
+    # Save JSON metadata in the main scripts folder
+    (base_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
+    
+    # Generate Python Script (Visual Regression Mode)
+    py_content = f"""import os
+import cv2
+import numpy as np
+import time
+from playwright.sync_api import sync_playwright
+
+class VisualRunner:
+    def __init__(self, page, assets_dir):
+        self.page = page
+        self.assets_dir = assets_dir
+        
+    def find_and_act(self, img_name, action="click", text=None):
+        img_path = os.path.join(self.assets_dir, img_name)
+        if not os.path.exists(img_path): 
+            print(f"  [Error] Asset not found: {{img_name}}")
+            return False
+        
+        # Take screenshot and find template
+        screen_bytes = self.page.screenshot()
+        nparray = np.frombuffer(screen_bytes, np.uint8)
+        screen_img = cv2.imdecode(nparray, cv2.IMREAD_COLOR)
+        template = cv2.imread(img_path, cv2.IMREAD_COLOR)
+        
+        res = cv2.matchTemplate(screen_img, template, cv2.TM_CCOEFF_NORMED)
+        min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(res)
+        
+        if max_val > 0.8:
+            h, w = template.shape[:2]
+            cx, cy = max_loc[0] + w // 2, max_loc[1] + h // 2
+            print(f"  [Match] Found at ({{cx}}, {{cy}}) with confidence {{max_val:.2f}}")
+            self.page.mouse.click(cx, cy)
+            if action == "input" and text:
+                self.page.keyboard.type(text)
+            return True
+        print(f"  [Miss] No match found. Best confidence: {{max_val:.2f}}")
+        return False
+
+def run_case():
+    assets = os.path.abspath("{script_id}")
+    print(f"--- Starting Case: {case_name} ---")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page(viewport={{"width": 1280, "height": 800}})
+        page.goto("{task.url}")
+        runner = VisualRunner(page, assets)
+"""
+    for i, s in enumerate(refined_steps):
+        py_content += f"        print('\\nStep {i+1}: {s['description']}')\n"
+        if "crop_image" in s:
+            py_content += f"        success = runner.find_and_act('{s['crop_image']}', action='{s.get('action','click')}')\n"
+            py_content += f"        if not success: print('  [Warning] Step failed to find visual target.')\n"
+        else:
+            # Handle non-visual steps if any
+            if "wait" in s['description'].lower():
+                py_content += "        time.sleep(5)\n"
+                py_content += "        print('  [Wait] Finished 5s delay.')\n"
+            
+        py_content += "        page.wait_for_timeout(1000)\n"
+            
+    py_content += "\n        print('\\n--- Case Execution Finished ---')\n        browser.close()\n\nif __name__ == '__main__':\n    run_case()"
+    (base_dir / f"{script_id}.py").write_text(py_content, encoding="utf-8")
+    
+    return {"status": "success", "script_id": script_id}
+
+@router.post("/tasks/{task_id}/steps/{step_num}/save_material")
+async def save_step_material(task_id: str, step_num: str, name: str = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task: raise HTTPException(status_code=404)
+    
+    src_img = REPORTS_DIR / task_id / "elements" / f"step_{step_num}_crop.png"
+    if not src_img.exists(): raise HTTPException(status_code=404, detail="Crop image not found")
+    
+    # Save to group shared library
+    dest_dir = LIB_DIR / f"group_{task.group_id}" / "shared"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    
+    safe_name = "".join([c if c.isalnum() else "_" for c in name])
+    dest_img = dest_dir / f"{safe_name}.png"
+    dest_json = dest_dir / f"{safe_name}.json"
+    
+    shutil.copy(src_img, dest_img)
+    dest_json.write_text(json.dumps({"name": name, "created_at": datetime.now().isoformat()}))
+    
+    return {"status": "success"}
 
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -210,8 +530,44 @@ async def get_materials_api(current_user: User = Depends(get_current_user), db: 
                 mf = f.with_suffix(".json")
                 if mf.exists():
                     m = json.loads(mf.read_text())
-                    materials.append({"name": m["name"], "group": group.name, "url": f"/library/group_{group.id}/{scope}/{f.name if scope=='shared' else current_user.username+'/'+f.name}"})
+                    rel_path = f.relative_to(LIB_DIR)
+                    materials.append({
+                        "name": m["name"], 
+                        "group": group.name, 
+                        "group_id": group.id,
+                        "url": f"/library/{rel_path}",
+                        "rel_path": str(rel_path)
+                    })
     return {"materials": materials}
+
+@router.delete("/materials")
+async def delete_material(rel_path: str = Body(..., embed=True), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    path = LIB_DIR / rel_path
+    if not path.exists() or not str(path).startswith(str(LIB_DIR)):
+        raise HTTPException(status_code=404, detail="Material not found")
+    
+    # Check permissions
+    # rel_path format: group_{id}/{scope}/...
+    parts = rel_path.split('/')
+    try:
+        group_id = int(parts[0].replace("group_", ""))
+        scope = parts[1]
+    except:
+        raise HTTPException(status_code=400, detail="Invalid path format")
+
+    if current_user.role != "admin":
+        user_group_ids = [g.id for g in current_user.groups]
+        if group_id not in user_group_ids:
+            raise HTTPException(status_code=403, detail="Not authorized for this group")
+        if scope == "private" and current_user.username not in parts:
+             raise HTTPException(status_code=403, detail="Not authorized to delete this private asset")
+
+    # Delete png and json
+    json_path = path.with_suffix(".json")
+    if path.exists(): os.remove(path)
+    if json_path.exists(): os.remove(json_path)
+    
+    return {"status": "success"}
 
 @router.post("/sync_library")
 async def trigger_sync_library(background_tasks: BackgroundTasks, current_user: User = Depends(get_current_user)):
@@ -260,7 +616,9 @@ async def get_scripts(current_user: User = Depends(get_current_user), db: Sessio
                 if "_history" in f.name: continue
                 try:
                     data = json.loads(f.read_text())
-                    data["group"] = group.name; data["scope"] = scope
+                    data["group_name"] = group.name
+                    data["group_id"] = group.id
+                    data["scope"] = scope
                     scripts.append(data)
                 except: pass
     return {"scripts": sorted(scripts, key=lambda x: x.get('created_at', ''), reverse=True)}
@@ -271,7 +629,181 @@ async def read_knowledge(name: str, current_user: User = Depends(get_current_use
     if not path.exists(): raise HTTPException(status_code=404)
     return {"content": path.read_text(encoding="utf-8")}
 
+@router.post("/scripts/{script_id}/run")
+async def run_script_background(script_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # 1. Check if script exists
+    found = False
+    for group_dir in SCRIPTS_DIR.glob("group_*"):
+        for scope in ["shared", "private"]:
+            d = group_dir / scope
+            if scope == "private": d = d / current_user.username
+            if (d / f"{script_id}.py").exists():
+                found = True
+                break
+        if found: break
+    
+    if not found: raise HTTPException(status_code=404, detail="Script not found")
+    
+    # 2. Create Run Record
+    new_run = ScriptRun(script_id=script_id, user_id=current_user.id)
+    db.add(new_run)
+    db.commit()
+    db.refresh(new_run)
+    
+    # 3. Dispatch to Celery
+    from app.engine.worker import execute_direct_script_task
+    execute_direct_script_task.delay(script_id, new_run.id)
+    
+    return {"status": "dispatched", "run_id": new_run.id}
+
+@router.get("/scripts/{script_id}")
+async def get_script_details(script_id: str, current_user: User = Depends(get_current_user)):
+    # 1. Find the script path
+    script_path = None
+    json_path = None
+    
+    for group_dir in SCRIPTS_DIR.glob("group_*"):
+        for scope in ["shared", "private"]:
+            d = group_dir / scope
+            if scope == "private": d = d / current_user.username
+            
+            py_f = d / f"{script_id}.py"
+            json_f = d / f"{script_id}.json"
+            
+            if py_f.exists():
+                script_path = py_f
+                json_path = json_f
+                break
+        if script_path: break
+        
+    if not script_path:
+        raise HTTPException(status_code=404, detail="Script not found")
+
+    # 2. Read content
+    try:
+        code = script_path.read_text(encoding="utf-8")
+        metadata = {}
+        if json_path and json_path.exists():
+            metadata = json.loads(json_path.read_text(encoding="utf-8"))
+        
+        return {
+            "script_id": script_id,
+            "code": code,
+            "metadata": metadata
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/scripts/{script_id}/runs")
+async def list_script_runs(script_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    runs = db.query(ScriptRun).filter(ScriptRun.script_id == script_id).order_by(ScriptRun.created_at.desc()).all()
+    return [{
+        "id": r.id,
+        "status": r.status,
+        "created_at": r.created_at.isoformat(),
+        "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+        "user": r.user.username
+    } for r in runs]
+
+@router.get("/scripts/runs/{run_id}")
+async def get_run_details(run_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    run = db.query(ScriptRun).get(run_id)
+    if not run: raise HTTPException(status_code=404)
+    return {
+        "id": run.id,
+        "status": run.status,
+        "logs": run.logs,
+        "created_at": run.created_at.isoformat(),
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None
+    }
+
+@router.delete("/scripts/runs/{run_id}")
+async def delete_run_record(run_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    run = db.query(ScriptRun).get(run_id)
+    if not run: raise HTTPException(status_code=404)
+    db.delete(run); db.commit()
+    return {"status": "success"}
+
 # --- WebSocket Observer ---
+@router.websocket("/ws/scripts/runs/{run_id}/stream")
+async def run_script_stream_websocket(websocket: WebSocket, run_id: int):
+    await websocket.accept()
+    pubsub = redis_client.pubsub()
+    pubsub.subscribe(f"script_run:{run_id}:stream")
+    try:
+        while True:
+            msg = pubsub.get_message(ignore_subscribe_messages=True)
+            if msg:
+                await websocket.send_text(msg['data'].decode('utf-8'))
+            await asyncio.sleep(0.1)
+    except: pass
+    finally:
+        await websocket.close()
+
+@router.websocket("/ws/scripts/{script_id}/run")
+async def run_script_websocket(websocket: WebSocket, script_id: str):
+    await websocket.accept()
+    
+    # 1. Find the script path
+    script_path = None
+    group_id = None
+    scope_path = None
+    
+    for group_dir in SCRIPTS_DIR.glob("group_*"):
+        for scope in ["shared", "private"]:
+            d = group_dir / scope
+            f = d / f"{script_id}.py"
+            if f.exists():
+                script_path = f
+                group_id = group_dir.name.split('_')[1]
+                scope_path = scope
+                break
+        if script_path: break
+        
+    if not script_path:
+        await websocket.send_text("Error: Script not found")
+        await websocket.close()
+        return
+
+    # 2. Prepare container
+    exec_id = f"run_{script_id}_{uuid.uuid4().hex[:4]}"
+    try:
+        DockerManager.start_container(exec_id)
+        
+        # 3. Copy scripts to container (Workaround for volume mounting issues in DooD)
+        # We also copy any .json file and sub-assets if they exist
+        rel_dir = f"scripts/group_{group_id}/{scope_path}"
+        container_script_path = f"/app/{rel_dir}/{script_id}.py"
+        container_json_path = f"/app/{rel_dir}/{script_id}.json"
+        
+        DockerManager.put_file_to_container(exec_id, script_path, container_script_path)
+        
+        json_path = script_path.with_suffix(".json")
+        if json_path.exists():
+            DockerManager.put_file_to_container(exec_id, json_path, container_json_path)
+            
+        # If there is a directory with the same name (assets), copy it too
+        assets_dir = script_path.parent / script_id
+        if assets_dir.exists() and assets_dir.is_dir():
+            DockerManager.put_directory_to_container(exec_id, assets_dir, f"/app/{rel_dir}")
+        
+        # 4. Execute and Stream
+        cmd = f"bash -c 'cd /app/{rel_dir} && python3 {script_id}.py'"
+        
+        await websocket.send_text(f"--- Starting Direct Execution: {script_id} ---")
+        output_gen = DockerManager.run_command_stream(exec_id, cmd)
+        
+        for chunk in output_gen:
+            if chunk:
+                await websocket.send_text(chunk.decode('utf-8', errors='ignore'))
+                
+        await websocket.send_text("--- Execution Finished ---")
+    except Exception as e:
+        await websocket.send_text(f"--- Execution Error: {str(e)} ---")
+    finally:
+        DockerManager.stop_container(exec_id)
+        await websocket.close()
+
 @router.websocket("/ws/task/{task_id}")
 async def task_websocket(websocket: WebSocket, task_id: str, token: str):
     await websocket.accept()
@@ -305,7 +837,7 @@ async def admin_get_groups_detail(db: Session = Depends(get_db), current_user: U
     return [{"id": g.id, "name": g.name, "users": [{"id": u.id, "username": u.username} for u in g.users]} for g in db.query(Group).all()]
 
 @router.post("/admin/groups")
-async def admin_create_group(name: str = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def admin_create_group(name: str = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     check_admin(current_user)
     db.add(Group(name=name)); db.commit(); return {"status": "success"}
 
@@ -314,6 +846,17 @@ async def admin_delete_group(group_id: int, db: Session = Depends(get_db), curre
     check_admin(current_user); g = db.query(Group).get(group_id)
     if g and g.name != "Global": db.delete(g); db.commit()
     return {"status": "success"}
+
+@router.get("/admin/tools")
+async def admin_list_tools(current_user: User = Depends(get_current_user)):
+    check_admin(current_user)
+    # Mocking tool list based on existing tool files
+    return [
+        {"name": "agent_browser", "description": "Core automation tool using Playwright/Docker", "status": "active"},
+        {"name": "otp_fetcher", "description": "IMAP-based verification code retrieval", "status": "active"},
+        {"name": "rag_query", "description": "LlamaIndex hybrid search integration", "status": "active"},
+        {"name": "deploy_to_vercel", "description": "Automated frontend deployment utility", "status": "experimental"}
+    ]
 
 @router.post("/admin/groups/{group_id}/users/{user_id}")
 async def admin_add_to_group(group_id: int, user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -333,8 +876,20 @@ async def admin_remove_from_group(group_id: int, user_id: int, db: Session = Dep
 
 @router.put("/admin/users/{user_id}/role")
 async def admin_update_role(user_id: int, role: str = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    check_admin(current_user); u = db.query(User).get(user_id)
-    if u: u.role = role; db.commit()
+    check_admin(current_user)
+    u = db.query(User).get(user_id)
+    if not u: raise HTTPException(status_code=404, detail="User not found")
+    
+    if role == "admin":
+        # Clear all existing groups
+        u.groups = []
+        # Find and add to Global group
+        global_group = db.query(Group).filter(Group.name == "Global").first()
+        if global_group:
+            u.groups.append(global_group)
+            
+    u.role = role
+    db.commit()
     return {"status": "success"}
 
 @router.post("/user/change-password")
@@ -343,6 +898,50 @@ async def change_password(old_p: str = Body(...), new_p: str = Body(...), db: Se
         raise HTTPException(status_code=400, detail="Incorrect old password")
     current_user.hashed_password = get_password_hash(new_p)
     db.commit()
+    return {"status": "success"}
+
+@router.get("/user/profile")
+async def get_my_profile(current_user: User = Depends(get_current_user)):
+    return {
+        "id": current_user.id,
+        "username": current_user.username,
+        "role": current_user.role,
+        "groups": [{"id": g.id, "name": g.name} for g in current_user.groups]
+    }
+
+# --- Credentials Vault (Group Asset) ---
+@router.get("/credentials")
+async def list_credentials(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    if current_user.role == "admin":
+        creds = db.query(Credential).all()
+    else:
+        group_ids = [g.id for g in current_user.groups]
+        creds = db.query(Credential).filter(Credential.group_id.in_(group_ids)).all()
+    return [{
+        "id": c.id, "name": c.name, "username": c.username, "password": c.password, 
+        "email_user": c.email_user, "email_pass": c.email_pass,
+        "group": c.group.name, "group_id": c.group_id
+    } for c in creds]
+
+@router.post("/credentials")
+async def create_credential(name: str = Body(...), u: str = Body(...), p: str = Body(...), email_u: str = Body(None), email_p: str = Body(None), group_id: int = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Verify user belongs to group or is admin
+    if current_user.role != "admin" and group_id not in [g.id for g in current_user.groups]:
+        raise HTTPException(status_code=403, detail="Not a member of this group")
+    
+    new_cred = Credential(name=name, username=u, password=p, email_user=email_u, email_pass=email_p, group_id=group_id)
+    db.add(new_cred); db.commit()
+    return {"status": "success"}
+
+@router.delete("/credentials/{cred_id}")
+async def delete_credential(cred_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    cred = db.query(Credential).get(cred_id)
+    if not cred: return {"status": "success"}
+    
+    if current_user.role != "admin" and cred.group_id not in [g.id for g in current_user.groups]:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this group asset")
+        
+    db.delete(cred); db.commit()
     return {"status": "success"}
 
 @router.post("/admin/users/{user_id}/reset-password")

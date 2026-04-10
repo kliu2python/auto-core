@@ -24,10 +24,10 @@ def vercel_deploy(project_path: str) -> str:
         result = subprocess.run(["vercel", "--version"], capture_output=True, text=True)
         if result.returncode == 0:
             return f"Project detected as {framework}. Deployment initiated. [Preview URL: https://vercel.com/new/project/claim/...]"
-            except Exception as e:
+        else:
             return f"Vercel CLI not found. Simulated deployment for {framework} successful. [Claim URL: https://vercel.com/new/project/claim/mock-id]"
-            except Exception as e:
-            return f"Deployment failed: {str(e)}"
+    except Exception as e:
+        return f"Deployment failed: {str(e)}"
 
 @tool
 def get_web_design_guidelines() -> str:

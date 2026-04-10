@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AUTO CORE | AI GUI Automation</title>
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=2">
     <!-- Lucide Icons for clean look -->
     <script src="https://unpkg.com/lucide@latest"></script>
     <script>
@@ -31,8 +31,17 @@
                 <button class="side-btn" data-tab="tab-knowledge">
                     <i data-lucide="book-open"></i><span class="btn-text">Knowledge Base</span>
                 </button>
+                <button class="side-btn" data-tab="tab-credentials">
+                    <i data-lucide="shield-check"></i><span class="btn-text">Credentials</span>
+                </button>
                 <button class="side-btn" data-tab="tab-cases">
                     <i data-lucide="archive"></i><span class="btn-text">Case Archive</span>
+                </button>
+                <button class="side-btn" data-tab="tab-community">
+                    <i data-lucide="message-square"></i><span class="btn-text">Feedback Center</span>
+                </button>
+                <button class="side-btn" data-tab="tab-profile">
+                    <i data-lucide="user-cog"></i><span class="btn-text">Account Settings</span>
                 </button>
 
                 <button class="side-btn" data-tab="tab-admin-users">
@@ -40,6 +49,9 @@
                 </button>
                 <button class="side-btn" data-tab="tab-admin-groups">
                     <i data-lucide="layers"></i><span class="btn-text">Group Management</span>
+                </button>
+                <button class="side-btn" data-tab="tab-admin-tools">
+                    <i data-lucide="wrench"></i><span class="btn-text">Tool Management</span>
                 </button>
             </nav>
 
@@ -65,6 +77,7 @@
                         <span>Sign Out</span>
                     </button>
                 </div>
+                <div style="text-align: center; margin-top: 12px; font-size: 10px; color: #4b5563; font-weight: 700; opacity: 0.5;">v1.0</div>
             </div>
         </aside>
 
@@ -77,13 +90,17 @@
             </div>
             <section id="tab-library" class="tab-content"></section>
             <section id="tab-knowledge" class="tab-content"></section>
+            <section id="tab-credentials" class="tab-content"></section>
             <section id="tab-cases" class="tab-content"></section>
+            <section id="tab-community" class="tab-content"></section>
+            <section id="tab-profile" class="tab-content"></section>
             <section id="tab-admin-users" class="tab-content"></section>
             <section id="tab-admin-groups" class="tab-content"></section>
+            <section id="tab-admin-tools" class="tab-content"></section>
         </main>
     </div>
 
-    <script src="/static/js/app.js"></script>
+    <script src="/static/js/app.js?v=20260409_v9"></script>
     <div id="toast-container"></div>
 </body>
 </html>
