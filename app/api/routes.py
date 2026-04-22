@@ -24,16 +24,24 @@ from app.core.auth import verify_password, get_password_hash, create_access_toke
 from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun
 
 router = APIRouter()
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token", auto_error=False)
 
 # --- Auth Dependencies ---
 async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
+    if not token: raise HTTPException(status_code=401, detail="Not authenticated")
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         u = get_user(db, payload.get("sub"))
-        if not u: raise HTTPException(status_code=401)
+        if not u: raise HTTPException(status_code=401, detail="User not found")
         return u
-    except: raise HTTPException(status_code=401)
+    except: raise HTTPException(status_code=401, detail="Invalid token")
+
+async def get_current_user_optional(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> Optional[User]:
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return get_user(db, payload.get("sub"))
+    except:
+        return None
 
 def check_admin(user: User):
     if user.role != "admin": raise HTTPException(status_code=403)
@@ -158,9 +166,10 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = 
     return {"access_token": create_access_token(data={"sub": user.username}), "token_type": "bearer", "role": user.role}
 
 @router.get("/groups/list")
-async def list_groups(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def list_groups(db: Session = Depends(get_db), current_user: Optional[User] = Depends(get_current_user_optional)):
     # Users should only see groups they belong to, admins see all except Global
-    if current_user.role == "admin":
+    # If not logged in (registration), show all groups except Global
+    if not current_user or current_user.role == "admin":
         return [{"id": g.id, "name": g.name} for g in db.query(Group).filter(Group.name != "Global").all()]
     else:
         return [{"id": g.id, "name": g.name} for g in current_user.groups if g.name != "Global"]
@@ -262,12 +271,17 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
     
     history = []
     # Reconstruct based on the saved images in the folder
-    # Step images are named step_{global_counter}_pre.png
-    images = sorted(list(task_dir.glob("step_*_pre.png")), key=lambda x: int(x.name.split('_')[1]))
+    # Prefer action screenshots (with red dots) over pre-action ones
+    pre_images = sorted(list(task_dir.glob("step_*_pre.png")), key=lambda x: int(x.name.split('_')[1]))
     
-    for img_path in images:
+    for img_path in pre_images:
         step_num = img_path.name.split('_')[1]
-        b64_data = base64.b64encode(img_path.read_bytes()).decode('utf-8')
+        
+        # Check if an action screenshot exists (this one has the red dot)
+        action_img_path = task_dir / f"step_{step_num}_action.png"
+        target_img = action_img_path if action_img_path.exists() else img_path
+        
+        b64_data = base64.b64encode(target_img.read_bytes()).decode('utf-8')
         
         # Try to read matching decision JSON
         thought = "N/A"

@@ -617,3 +617,103 @@ input:focus, textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 4p
 .attachment-item:hover { border-color: var(--primary); background: #f0f7ff; }
 .attachment-item i { width: 16px; height: 16px; color: var(--text-muted); }
 .attachment-preview-img { max-width: 200px; max-height: 150px; border-radius: 4px; border: 1px solid var(--border); margin-top: 8px; cursor: zoom-in; }
+
+/* Onboarding Tour Styles */
+.tour-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    background: rgba(0, 0, 0, 0.4);
+    z-index: 10000;
+    pointer-events: none;
+    transition: background 0.3s;
+}
+
+.tour-highlight {
+    position: absolute;
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.7);
+    border-radius: 8px;
+    z-index: 10001;
+    pointer-events: auto;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    border: 2px solid var(--primary);
+}
+
+.tour-popup {
+    position: absolute;
+    width: 320px;
+    background: white;
+    border-radius: 12px;
+    padding: 20px;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+    z-index: 10002;
+    pointer-events: auto;
+    transition: all 0.3s;
+    font-family: var(--font-sans);
+}
+
+.tour-popup h3 {
+    margin: 0 0 10px 0;
+    font-size: 16px;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.tour-popup p {
+    margin: 0 0 20px 0;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--text-secondary);
+}
+
+.tour-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.tour-footer {
+    display: flex;
+    gap: 8px;
+}
+
+.tour-btn {
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    transition: 0.2s;
+}
+
+.tour-btn-primary {
+    background: var(--primary);
+    color: white;
+    border-color: var(--primary);
+}
+
+.tour-btn-primary:hover {
+    opacity: 0.9;
+}
+
+.tour-btn-text {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+}
+
+.tour-btn-text:hover {
+    color: var(--text-secondary);
+    text-decoration: underline;
+}
+
+.tour-progress {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: 600;
+}

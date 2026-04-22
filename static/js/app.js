@@ -557,6 +557,117 @@ const MissionLogic = {
     }
 };
 
+const Onboarding = {
+    steps: [
+        { selector: '.sidebar-brand', title: 'Welcome to AUTO CORE', content: 'This is your AI-powered GUI automation hub. Let’s take a quick tour of the main features.' },
+        { selector: '.side-btn[data-tab="tab-task"]', title: 'Mission Control', content: 'Create and orchestrate new automation missions here. You can define goals and watch the AI execute them in real-time.' },
+        { selector: '.side-btn[data-tab="tab-library"]', title: 'Material Registry', content: 'Manage visual UI components. Capture elements from your missions and reuse them across different automation scripts.' },
+        { selector: '.side-btn[data-tab="tab-knowledge"]', title: 'Knowledge Base', content: 'Upload product documentation (PDF/MD). The AI uses this "brain" to understand complex workflows and technical details.' },
+        { selector: '.side-btn[data-tab="tab-credentials"]', title: 'Credentials Vault', content: 'Securely store test accounts and OTP email settings. The AI automatically fetches verification codes during login flows.' },
+        { selector: '.side-btn[data-tab="tab-cases"]', title: 'Case Archive', content: 'Review and refine recorded executions into reusable automation cases. Export them as clean Python/Playwright scripts.' },
+        { selector: '.side-btn[data-tab="tab-community"]', title: 'Feedback Center', content: 'Need help or found a bug? Post questions and interact with the developer team directly from here.' },
+        { selector: '#user-display', title: 'Account Status', content: 'Your currently active profile and group permissions. Use the logout button to switch accounts.' }
+    ],
+    tabTours: {
+        'tab-task': [
+            { selector: '#mission-header', title: 'Create Mission', content: 'Enter a target URL and a clear goal (e.g., "Create a new user"). The AI will plan and execute the steps for you.' },
+            { selector: '#task-table-body', title: 'Mission History', content: 'Track current and past missions. You can view live streams or review completed execution timelines.' }
+        ],
+        'tab-library': [
+            { selector: '#library-group-selector', title: 'Component Filtering', content: 'Filter visual components by your authorized groups. Shared assets are available to all members of the same group.' },
+            { selector: '#library-list', title: 'Visual Material', content: 'This library stores crops of UI elements. They are used for visual matching and reliable element detection.' }
+        ],
+        'tab-knowledge': [
+            { selector: '#kb-upload-zone', title: 'Knowledge Ingestion', content: 'Drag and drop PDF or Markdown files here. The system will index them to provide context-aware automation.' },
+            { selector: '#kb-file-list', title: 'Document Library', content: 'Manage your uploaded technical documents. The AI "Brain" consults these files whenever it encounters complex product logic.' }
+        ],
+        'tab-credentials': [
+            { selector: '#cred-table-container', title: 'Secrets Management', content: 'Safely store product login credentials. You can also link OTP email accounts for automated 2FA handling.' }
+        ],
+        'tab-cases': [
+            { selector: '#case-archive-list', title: 'Automation Scripts', content: 'A library of proven automation flows. You can run them directly in the background or view their generated Python code.' }
+        ]
+    },
+    currentIndex: 0,
+    currentTabSteps: [],
+    overlay: null, highlight: null, popup: null,
+
+    init() {
+        if (localStorage.getItem('onboarding_dismissed')) return;
+        setTimeout(() => this.start(), 1500);
+    },
+
+    start(steps = null) {
+        this.currentIndex = 0;
+        this.currentTabSteps = steps || this.steps;
+        this.renderOverlay();
+        this.showStep();
+    },
+
+    startTabTour(tab) {
+        if (localStorage.getItem(`tour_done_${tab}`)) return;
+        const steps = this.tabTours[tab];
+        if (steps) {
+            this.start(steps);
+            localStorage.setItem(`tour_done_${tab}`, 'true');
+        }
+    },
+
+    renderOverlay() {
+        if (this.overlay) return;
+        this.overlay = document.createElement('div'); this.overlay.className = 'tour-overlay';
+        this.highlight = document.createElement('div'); this.highlight.className = 'tour-highlight';
+        this.popup = document.createElement('div'); this.popup.className = 'tour-popup';
+        document.body.appendChild(this.overlay); document.body.appendChild(this.highlight); document.body.appendChild(this.popup);
+    },
+
+    showStep() {
+        const step = this.currentTabSteps[this.currentIndex];
+        const el = document.querySelector(step.selector);
+        if (!el || el.offsetParent === null) { 
+            if (this.currentIndex < this.currentTabSteps.length - 1) { this.currentIndex++; this.showStep(); }
+            else { this.end(); }
+            return;
+        }
+
+        const rect = el.getBoundingClientRect();
+        this.highlight.style.top = `${rect.top - 5}px`;
+        this.highlight.style.left = `${rect.left - 5}px`;
+        this.highlight.style.width = `${rect.width + 10}px`;
+        this.highlight.style.height = `${rect.height + 10}px`;
+
+        let popTop = rect.bottom + 15; let popLeft = rect.left;
+        if (popTop + 200 > window.innerHeight) popTop = rect.top - 215;
+        if (popLeft + 320 > window.innerWidth) popLeft = Math.max(20, window.innerWidth - 340);
+
+        this.popup.style.top = `${popTop}px`; this.popup.style.left = `${popLeft}px`;
+        this.popup.innerHTML = `
+            <h3><i data-lucide="sparkles" style="width:18px; color:var(--primary)"></i> ${step.title}</h3>
+            <p>${step.content}</p>
+            <div class="tour-actions">
+                <div class="tour-progress">${this.currentIndex + 1} / ${this.currentTabSteps.length}</div>
+                <div class="tour-footer">
+                    <button class="tour-btn tour-btn-text" onclick="Onboarding.dismiss()">Dismiss All</button>
+                    ${this.currentIndex > 0 ? '<button class="tour-btn" onclick="Onboarding.prev()">Prev</button>' : ''}
+                    <button class="tour-btn tour-btn-primary" onclick="Onboarding.next()">
+                        ${this.currentIndex === this.currentTabSteps.length - 1 ? 'Got it' : 'Next'}
+                    </button>
+                </div>
+            </div>`;
+        lucide.createIcons({ props: { query: '.tour-popup' } });
+        this.highlight.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+
+    next() {
+        if (this.currentIndex < this.currentTabSteps.length - 1) { this.currentIndex++; this.showStep(); }
+        else { this.end(); }
+    },
+
+    prev() { if (this.currentIndex > 0) { this.currentIndex--; this.showStep(); } },
+    dismiss() { localStorage.setItem('onboarding_dismissed', 'true'); this.end(); },
+    end() { if (this.overlay) { this.overlay.remove(); this.highlight.remove(); this.popup.remove(); this.overlay = null; } }
+};
+
 const Auth = {
     getHeaders() { return { 'Authorization': `Bearer ${State.token}`, 'Content-Type': 'application/json' }; },
     async fetch(url, options = {}) {
@@ -620,6 +731,7 @@ const Auth = {
                 }
                 console.log("Auth Init:", { user: State.user, role: State.role });
                 this.showMainUI();
+                Onboarding.init();
                 this.checkAIServerStatus();
                 setInterval(() => this.checkAIServerStatus(), 10000);
             } catch (e) { console.error("Token Init Error:", e); this.logout(); }
@@ -723,11 +835,11 @@ document.querySelectorAll('.side-btn').forEach(btn => {
         btn.classList.add('active');
         const target = (t === 'tab-task') ? document.getElementById('mission-viewport') : document.getElementById(t);
         if (target) target.classList.add('active');
-        if (t === 'tab-task') { State.stage = 0; MissionView.render(); }
-        else if (t === 'tab-library') loadMaterials();
-        else if (t === 'tab-knowledge') KnowledgeNav.load();
-        else if (t === 'tab-credentials') CredentialsVault.load();
-        else if (t === 'tab-cases') CaseArchive.load();
+        if (t === 'tab-task') { State.stage = 0; MissionView.render(); Onboarding.startTabTour('tab-task'); }
+        else if (t === 'tab-library') { loadMaterials(); Onboarding.startTabTour('tab-library'); }
+        else if (t === 'tab-knowledge') { KnowledgeNav.load(); Onboarding.startTabTour('tab-knowledge'); }
+        else if (t === 'tab-credentials') { CredentialsVault.load(); Onboarding.startTabTour('tab-credentials'); }
+        else if (t === 'tab-cases') { CaseArchive.load(); Onboarding.startTabTour('tab-cases'); }
         else if (t === 'tab-community') CommunityCenter.load();
         else if (t === 'tab-profile') ProfileView.load();
         else if (t === 'tab-admin-users') AdminPanel.load('users');
