@@ -63,9 +63,9 @@ class StreamingSupervisor:
             DockerManager.start_container(self.task_id)
             driver = PlaywrightDriver(self.task_id)
             
-            # Start recording
+            # Start recording (Fix: added 'start')
             video_container_path = f"/tmp/video_{self.task_id}.webm"
-            await driver.run_cmd(f"record \"{video_container_path}\"")
+            await driver.run_cmd(f"record start \"{video_container_path}\"")
             
             await driver.navigate(url)
             # Initial UIUX scan for the landing page
@@ -74,7 +74,11 @@ class StreamingSupervisor:
 
             # Determine if plan is legacy (list of strings/objects with desc) or new Lego (list of blocks)
             # Lego format: [{"action": "...", "params": {...}, "thought": "..."}]
-            steps = plan if isinstance(plan, list) else plan.get("steps", [])
+            if not plan:
+                logger.warning(f"[{self.task_id}] No plan provided for execution.")
+                steps = []
+            else:
+                steps = plan if isinstance(plan, list) else plan.get("steps", [])
             
             execution_start = asyncio.get_event_loop().time()
             for i, step in enumerate(steps):
@@ -125,7 +129,6 @@ class StreamingSupervisor:
                             logger.warning(f"[{self.task_id}] Lego block {lego_id} not found in DB.")
                     except Exception as le:
                         logger.error(f"[{self.task_id}] Lego execution error: {le}")
-                        # Fallback to dynamic if lego fails? User said "不用再分析了", so maybe error out
                         raise le
                     finally:
                         db.close()
@@ -205,14 +208,35 @@ class StreamingSupervisor:
                 logger.info(f"[{self.task_id}] Waiting for {len(self.uiux_tasks)} UI/UX analysis tasks to complete...")
                 await asyncio.gather(*self.uiux_tasks, return_exceptions=True)
             
+            # Save the execution timeline (for Phase 3 synchronized audit)
+            timeline_path = self.report_dir / "execution_timeline.json"
+            timeline_path.write_text(json.dumps(driver.timeline, indent=2))
+            logger.info(f"[{self.task_id}] Execution timeline saved with {len(driver.timeline)} atomic events.")
+
             # Generate final UIUX report
             if enable_uiux:
                 await self.uiux_evaluator.generate_final_report()
 
-            # Stop recording and pull video
-            await driver.run_cmd("stop-record")
+            # Stop recording (Fix: Ensure stop is handled with priority)
+            logger.info(f"[{self.task_id}] Stopping video recording...")
+            stop_res = await driver.run_cmd("record stop")
+            logger.info(f"[{self.task_id}] Record stop output: {stop_res}")
+            
+            # Critical: Give ffmpeg time to wrap up the file
+            await asyncio.sleep(2)
+
             video_local_path = self.report_dir / "execution.webm"
             try:
+                # Double check file existence in container before pulling
+                check_file = DockerManager.run_command(self.task_id, f"ls -l {video_container_path}")
+                if "No such file" in check_file:
+                    logger.warning(f"[{self.task_id}] Video file not found at {video_container_path}, searching container...")
+                    # Fallback: search for any webm file in /tmp or /app
+                    search_res = DockerManager.run_command(self.task_id, "find /tmp /app -name '*.webm' | head -n 1")
+                    if search_res.strip():
+                        video_container_path = search_res.strip()
+                        logger.info(f"[{self.task_id}] Found video at alternative path: {video_container_path}")
+
                 DockerManager.get_file_from_container(self.task_id, video_container_path, video_local_path)
                 logger.info(f"[{self.task_id}] Video recorded and pulled to {video_local_path}")
             except Exception as ve:
@@ -221,6 +245,9 @@ class StreamingSupervisor:
             logger.info(f"[{self.task_id}] Mission complete.")
         except Exception as e:
             logger.error(f"[{self.task_id}] ORCHESTRATION FAILED: {str(e)}", exc_info=True)
+            # Ensure video is stopped even on error
+            try: await driver.run_cmd("record stop")
+            except: pass
             raise e
         finally:
             DockerManager.stop_container(self.task_id)
@@ -232,7 +259,8 @@ class StreamingSupervisor:
         MAX_ACTIONS_PER_STEP = 10
         
         while not step_completed and not self.is_stopped:
-            if actions_in_step >= MAX_ACTIONS_PER_STEP: break
+            if actions_in_step >= MAX_ACTIONS_PER_STEP:
+                raise RuntimeError(f"Step {step_index+1} failed to complete within {MAX_ACTIONS_PER_STEP} actions.")
             
             # Perceive
             snapshot = DockerManager.run_command(self.task_id, 'agent-browser snapshot')
@@ -289,7 +317,7 @@ class StreamingSupervisor:
                 else:
                     logger.warning(f"[{self.task_id}] OTP requested but no email credentials provided")
             elif decision.action == "error":
-                raise RuntimeError(f"AI reported error: {decision.thought}")
+                raise RuntimeError(f"AI reported error during step {step_index+1}: {decision.thought}")
             
             # Update history for next iteration
             self.history.append({
@@ -313,4 +341,7 @@ class StreamingSupervisor:
             inspection = await Prosecutor.call(verify_img_path.read_bytes(), f"Goal: {step_desc}")
             if inspection.step_completed:
                 step_completed = True
+        
+        if not step_completed:
+             raise RuntimeError(f"Step {step_index+1} did not complete successfully.")
 

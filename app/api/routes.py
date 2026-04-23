@@ -5,8 +5,9 @@ import shutil
 import base64
 import os
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 from pathlib import Path
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, WebSocket, Body, WebSocketDisconnect, Depends, HTTPException, status, BackgroundTasks, File, UploadFile, Form
 from fastapi.responses import Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
@@ -18,6 +19,7 @@ from app.engine.agent import StreamingSupervisor
 from app.engine.agent.planner import Planner
 from app.engine.worker import execute_automation_task
 from app.engine.docker_executor import DockerManager
+from app.engine.soar.registry import registry
 from app.core.config import SCRIPTS_DIR, KNOWLEDGE_DIR, REPORTS_DIR, SECRET_KEY, ALGORITHM, redis_client
 from app.core.auth import verify_password, get_password_hash, create_access_token, get_user
 from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun, MetaTestCase, ComposedTestCase, ConfigMap, TestCaseHistory
@@ -248,7 +250,8 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
         "created_at": t.created_at.isoformat(), 
         "started_at": t.started_at.isoformat() if t.started_at else None, 
         "finished_at": t.finished_at.isoformat() if t.finished_at else None, 
-        "is_public": t.is_public
+        "is_public": t.is_public,
+        "failure_reason": t.failure_reason
     } for t in tasks]
 
 @router.get("/tasks/{task_id}")
@@ -268,16 +271,31 @@ async def share_task(task_id: str, is_public: bool = Body(..., embed=True), db: 
     db.commit()
     return {"status": "success", "is_public": task.is_public}
 
+class ExecutionRequest(BaseModel):
+    plan_data: Optional[Dict[str, Any]] = None
+    enable_uiux: Optional[bool] = None
+    language: Optional[str] = None
+
 @router.post("/tasks/{task_id}/execute")
-async def run_task(task_id: str, plan_data: dict = Body(...), db: Session = Depends(get_db)):
+async def run_task(task_id: str, body: ExecutionRequest = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task: raise HTTPException(status_code=404)
-    task.status = "running"; task.plan = json.dumps(plan_data); 
+    
+    if task.creator_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized to execute this mission")
+    
+    task.status = "running"
+    if body.plan_data:
+        task.plan = json.dumps(body.plan_data)
+    if body.enable_uiux is not None:
+        task.enable_uiux = body.enable_uiux
+    if body.language:
+        task.language = body.language
+        
     task.started_at = datetime.utcnow()
     db.commit()
-    execute_automation_task.delay(task.url, task.goal, task.group_id, plan_data, task.id)
+    execute_automation_task.delay(task.id)
     return {"status": "dispatched"}
-
 @router.get("/tasks/{task_id}/report")
 async def get_task_report(task_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     task = db.query(Task).filter(Task.id == task_id).first()
@@ -334,13 +352,31 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
             uiux_report = json.loads(uiux_path.read_text(encoding="utf-8"))
         except: pass
     
-    return {"history": history, "uiux": uiux_report}
+    timeline = []
+    timeline_path = task_dir / "execution_timeline.json"
+    if timeline_path.exists():
+        try:
+            timeline = json.loads(timeline_path.read_text(encoding="utf-8"))
+        except: pass
+
+    return {"history": history, "uiux": uiux_report, "timeline": timeline}
+
+from app.engine.compiler.lego_forge import LegoForge, ExtractionRequest
+
+@router.post("/compiler/extract")
+async def extract_to_lego(req: ExtractionRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    check_admin(current_user)
+    result = await LegoForge.extract_to_code(req)
+    if result.get("status") == "error":
+        raise HTTPException(status_code=500, detail=result.get("message"))
+    return result
 
 @router.get("/lego/registry")
 async def list_legos(db: Session = Depends(get_db)):
-    legos = db.query(MetaTestCase).all()
+    # 1. From Database (MetaTestCases)
+    db_legos = db.query(MetaTestCase).all()
     results = []
-    for l in legos:
+    for l in db_legos:
         try:
             steps = json.loads(l.steps_json) if l.steps_json and l.steps_json.strip() else {}
         except:
@@ -348,10 +384,25 @@ async def list_legos(db: Session = Depends(get_db)):
         results.append({
             "id": l.id,
             "name": l.name,
+            "source": "database",
             "type": l.type,
             "tags": l.tags.split(",") if l.tags else [],
             "steps": steps
         })
+        
+    # 2. From Code Registry (Service Actions)
+    code_blocks = registry.get_available_blocks()
+    for b in code_blocks:
+        results.append({
+            "id": f"code.{b['action']}",
+            "name": b['action'],
+            "source": "code",
+            "type": "action",
+            "tags": ["SYSTEM", b['action'].split('.')[0].upper()],
+            "parameters": b['parameters'],
+            "description": b['description']
+        })
+        
     return results
 
 @router.get("/cases")

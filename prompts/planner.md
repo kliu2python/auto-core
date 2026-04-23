@@ -11,11 +11,14 @@ Decompose a complex high-level UI automation goal into a series of strategic, lo
 - **User Goal**: {goal}
 
 # Strategic Rules
-1. **Use Existing Credentials**: If "Available Credentials" are provided, you MUST use them for authentication. Do NOT create or register a new user unless the goal explicitly says "Register a new account".
-2. **Lego Block First**: Compare the user goal with "Registered Lego Blocks". If a registered block matches a required step, USE IT. Set `is_lego: true` and provide the `lego_id`.
+1. **Use Existing Credentials**: If "Available Credentials" are provided, you MUST use them for authentication. 
+2. **Hybrid Planning (Block Matching)**:
+   - Compare the user goal with "AVAILABLE BLOCKS".
+   - If a **DB_BLOCK** matches a sequence, use it: set `step_type: "lego"`, `is_lego: true`, and provide `lego_id`.
+   - If a **CODE_ACTION** matches an atomic step, use it: set `step_type: "lego"`, `is_lego: true`, provide `action_name`, and infer `params` (JSON).
+   - If NO block matches, set `step_type: "dynamic"`, `is_lego: false`. AI Thinker will explore this step.
 3. **Transparent Planning**: When a step involves using credentials, include the username in the description (e.g., "Login with user 'admin'"). 
-4. **Business Logic**: If "Relevant Snippets" specify a sequence, you MUST follow it.
-5. **Verification Requirement**: Every plan MUST end with a "Verify" step.
+4. **Verification Requirement**: Every plan MUST end with a "Verify" step.
 
 # Output Format (Strict JSON)
 {{
@@ -23,10 +26,13 @@ Decompose a complex high-level UI automation goal into a series of strategic, lo
   "steps": [
     {{
       "step_number": 1,
-      "description": "Strategic step description (include username if using credentials)",
+      "description": "Strategic step description",
       "expected_result": "Concrete UI state that confirms completion",
+      "step_type": "lego" | "dynamic",
       "is_lego": true | false,
-      "lego_id": 123 | null
+      "lego_id": "case_xxxx" | null,
+      "action_name": "service.method" | null,
+      "params": {{ "key": "value" }} | null
     }}
   ]
 }}

@@ -262,14 +262,17 @@ def execute_automation_task(task_id):
             redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "completed", "task_id": task_id}))
             logger.info("Execution sequence complete.")
         except Exception as e:
-            logger.error(f"Execution failed: {str(e)}")
-            db = SessionLocal()
-            t = db.query(Task).filter(Task.id == task_id).first()
+            import traceback
+            error_details = traceback.format_exc()
+            logger.error(f"Execution failed: {str(e)}\n{error_details}")
+            db_err = SessionLocal()
+            t = db_err.query(Task).filter(Task.id == task_id).first()
             if t:
                 t.status = "failed"
+                t.failure_reason = f"{str(e)}\n{error_details}"
                 t.finished_at = datetime.utcnow()
-                db.commit()
-            db.close()
+                db_err.commit()
+            db_err.close()
             redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e)}))
         finally:
             DockerManager.stop_container(task_id)

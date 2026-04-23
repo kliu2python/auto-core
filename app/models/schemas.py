@@ -5,8 +5,11 @@ class TaskStep(BaseModel):
     step_number: Optional[int] = None
     description: str
     expected_result: Optional[str] = None
-    is_lego: Optional[bool] = Field(False, description="Whether this step is a registered Lego block")
-    lego_id: Optional[int] = Field(None, description="The ID of the matching Lego block in meta_test_cases")
+    is_lego: Optional[bool] = Field(False, description="Whether this step is a registered block")
+    step_type: str = Field("dynamic", description="lego or dynamic")
+    lego_id: Optional[str] = Field(None, description="The ID if it's a DB-based block (case_xxx)")
+    action_name: Optional[str] = Field(None, description="The name if it's a code-defined block (service.method)")
+    params: Optional[Dict[str, Any]] = Field(None, description="Inferred parameters for lego blocks")
 
 class StrategicPlan(BaseModel):
     test_case_name: str

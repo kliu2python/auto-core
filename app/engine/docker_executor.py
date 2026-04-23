@@ -17,7 +17,7 @@ def get_docker_client():
 
 docker_sdk_client = get_docker_client()
 
-IMAGE_NAME = "automation-factory-executor"
+IMAGE_NAME = "automation-factory-executor:2.0"
 
 class DockerManager:
     @staticmethod

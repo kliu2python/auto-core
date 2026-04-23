@@ -239,7 +239,10 @@ const UI = {
             <td>${t.creator}</td>
             <td style="font-weight:600; font-size:13px">${fmtPST(t.started_at)}</td>
             <td style="font-weight:600; font-size:13px">${fmtPST(t.finished_at)}</td>
-            <td><span class="badge ${t.status==='completed'?'badge-green':(t.status==='ready'?'badge-orange':'badge-blue')}">${t.status}</span></td>
+            <td>
+                <span class="badge ${t.status==='completed'?'badge-green':(t.status==='ready'?'badge-orange':(t.status==='failed'?'badge-red':'badge-blue'))}">${t.status}</span>
+                ${t.status === 'failed' && t.failure_reason ? `<div style="font-size:10px; color:var(--danger); margin-top:4px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" title="${t.failure_reason}">${t.failure_reason}</div>` : ''}
+            </td>
             <td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Open" onclick="MissionLogic.openTask('${t.id}')"><i data-lucide="external-link"></i></button>${(t.is_mine || State.role === 'admin') ? `<button class="btn btn-outline btn-icon-only" style="${t.is_public ? 'color:var(--primary); border-color:var(--primary); background:rgba(0,112,243,0.1)' : ''}" title="${t.is_public ? 'Unshare' : 'Share with Group'}" onclick="MissionLogic.shareTask('${t.id}', ${!t.is_public})"><i data-lucide="${t.is_public ? 'users-2' : 'share-2'}"></i></button>` : ''}${['ready','failed','planning'].includes(t.status) ? `<button class="btn btn-outline btn-icon-only" title="Regenerate" onclick="MissionLogic.replanTask('${t.id}')"><i data-lucide="rotate-cw"></i></button>` : ''}<button class="btn btn-red-outline btn-icon-only" title="Delete" onclick="MissionLogic.deleteTask('${t.id}')"><i data-lucide="trash-2"></i></button></div></td>
         </tr>`).join('');
         
@@ -352,14 +355,17 @@ const UI = {
                         </div>
                         <div class="strategy-list" id="plan-steps-container">
                             ${State.plan.steps.map((s, i) => `
-                                <div class="strategy-item ${s.is_lego ? 'lego-matched' : ''}">
+                                <div class="strategy-item ${s.step_type === 'lego' ? 'lego-matched' : 'dynamic-path'}">
                                     <div class="move-actions">
                                         <button class="mini-move-btn" onclick="MissionLogic.moveStep(${i}, -1)" ${(i === 0 || isCompleted) ? 'disabled' : ''}><i data-lucide="chevron-up"></i></button>
                                         <button class="mini-move-btn" onclick="MissionLogic.moveStep(${i}, 1)" ${(i === State.plan.steps.length - 1 || isCompleted) ? 'disabled' : ''}><i data-lucide="chevron-down"></i></button>
                                     </div>
                                     <div class="step-num">${i + 1}</div>
                                     <div class="step-input-box">
-                                        ${s.is_lego ? `<div class="lego-badge"><i data-lucide="package"></i> Registered Lego Block #${s.lego_id}</div>` : ''}
+                                        ${s.step_type === 'lego' 
+                                            ? `<div class="lego-badge"><i data-lucide="package"></i> Matched Block: ${s.action_name || s.lego_id}</div>` 
+                                            : `<div class="dynamic-badge"><i data-lucide="sparkles"></i> AI Exploration Required</div>`
+                                        }
                                         <textarea ${isCompleted ? 'disabled' : ''} oninput="MissionLogic.updateStep(${i}, this.value)">${s.description}</textarea>
                                     </div>
                                     ${!isCompleted ? `
@@ -400,24 +406,30 @@ const UI = {
                         </div>
                     </div>`; break;
             case 4:
-                const historyHtml = State.history.map((h, i) => `
-                    <div class="review-step" id="review-step-${i}" data-start="${h.start_ts || 0}" data-end="${h.end_ts || 0}">
-                        <div class="review-header" style="flex:1">
-                            <span class="step-num">${i + 1}</span>
-                            <strong style="color:var(--primary)">${h.action}</strong>
-                            <small style="margin-left:auto; color:var(--text-muted)">${h.timestamp || ''}</small>
-                        </div>
-                        <div style="font-size:13px; margin:8px 0; color:var(--text-secondary); line-height:1.5">
-                            ${h.thought ? `<div style="margin-top:8px; padding:8px; background:rgba(0,112,243,0.05); border-radius:4px; font-style:italic; font-size:12px; color:var(--text-muted)"><i data-lucide="brain" style="width:12px; height:12px; vertical-align:middle; margin-right:4px"></i> ${h.thought}</div>` : ''}
+                const timelineHtml = (State.timeline || []).map((h, i) => `
+                    <div class="review-step" id="review-step-${i}" data-time="${h.timestamp || 0}" style="display:flex; align-items:flex-start; gap:12px; padding:12px;">
+                        <input type="checkbox" class="extract-cb" data-idx="${i}" style="margin-top:4px;">
+                        <div style="flex:1;">
+                            <div class="review-header" style="margin-bottom:4px; padding-bottom:4px; border:none; gap:8px;">
+                                <span class="step-num">${i + 1}</span>
+                                <strong style="color:var(--primary); font-size:14px;">${h.action}</strong>
+                                <small style="margin-left:auto; color:var(--text-muted); font-family:var(--font-mono)">${h.timestamp ? h.timestamp.toFixed(1) + 's' : ''}</small>
+                            </div>
+                            <div style="font-size:12px; color:var(--text-secondary); word-break:break-all; font-family:var(--font-mono)">
+                                ${JSON.stringify(h.params || {})}
+                            </div>
                         </div>
                     </div>`).join('');
-                
+
                 reg.innerHTML = `
                     <div class="execution-container">
-                        <div class="execution-logger" style="width:400px">
-                            <div class="logger-header">MISSION TIMELINE</div>
-                            <div class="log-scroll review-timeline" style="padding:12px">
-                                ${historyHtml || '<p style="text-align:center; padding:40px; color:var(--text-muted)">No steps recorded.</p>'}
+                        <div class="execution-logger" style="width:400px; background:white; border-radius:var(--radius-md);">
+                            <div class="logger-header" style="background:#f1f5f9; color:var(--text-secondary); border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
+                                <span>MISSION TIMELINE</span>
+                                <button class="btn btn-blue btn-xs" onclick="MissionLogic.extractToLego()"><i data-lucide="code"></i> Extract Lego</button>
+                            </div>
+                            <div class="log-scroll review-timeline" style="padding:12px;">
+                                ${timelineHtml || '<p style="text-align:center; padding:40px; color:var(--text-muted)">No timeline recorded.</p>'}
                             </div>
                         </div>
                         <div class="execution-viewer">
@@ -429,11 +441,10 @@ const UI = {
                                 <button class="btn btn-blue btn-sm" onclick="MissionLogic.saveAsCase()"><i data-lucide="archive"></i> Save as Case</button>
                             </div>
                         </div>
-                    </div>`; 
-                
+                    </div>`;
+
                 setTimeout(() => MissionLogic.initVideoSync(), 100);
-                break;
-        }        const gs = document.getElementById('groupSelect');
+                break;        }        const gs = document.getElementById('groupSelect');
         if (gs) Auth.fetch('/groups/list').then(r=>r.json()).then(data => gs.innerHTML = data.map(g=>`<option value="${g.id}">${g.name}</option>`).join(''));
         lucide.createIcons({ props: { query: '#stage-region' } });
     }
@@ -477,8 +488,12 @@ const MissionLogic = {
         if (['running', 'completed', 'failed'].includes(t.status)) {
             const report = await (await Auth.fetch(`/tasks/${tid}/report`)).json();
             State.history = report.history || [];
+            State.timeline = report.timeline || [];
+            State.uiux = report.uiux || null;
         } else {
             State.history = [];
+            State.timeline = [];
+            State.uiux = null;
         }
         
         MissionView.render();
@@ -517,14 +532,22 @@ const MissionLogic = {
             plan_data: State.plan,
             enable_uiux: enable_uiux
         };
-        State.stage = 0; MissionView.render(); UI.toast('Dispatched', 'success');
+        
+        UI.toast('Dispatching mission...', 'info', 'dispatching');
         try { 
             const res = await Auth.fetch(`/tasks/${State.taskId}/execute`, { 
                 method: 'POST', 
                 body: JSON.stringify(body) 
             }); 
-            if (!res.ok) UI.toast('Failed', 'error'); 
-        } catch (e) { UI.toast('Network error', 'error'); }
+            if (res.ok) {
+                State.stage = 0; 
+                MissionView.render(); 
+                UI.toast('Mission Dispatched', 'success');
+            }
+        } catch (e) { 
+            console.error('Dispatch failed:', e);
+            // Error toast is already shown by Auth.fetch
+        }
     },    async replanTask(tid) {
         UI.confirm(`Regenerate?`, async () => {
             const res = await Auth.fetch(`/tasks/${tid}/replan`, { method: 'POST' });
@@ -587,22 +610,86 @@ const MissionLogic = {
     initVideoSync() {
         const video = document.getElementById('execution-video');
         if (!video) return;
-        
+
         video.ontimeupdate = () => {
             const time = video.currentTime;
-            document.querySelectorAll('.review-step').forEach((el, i) => {
-                const start = parseFloat(el.dataset.start);
-                const end = parseFloat(el.dataset.end);
-                if (time >= start && (time <= end || end === 0)) {
+            let activeIdx = -1;
+            const steps = document.querySelectorAll('.review-step');
+
+            // Find the last step whose timestamp is <= current video time
+            steps.forEach((el, i) => {
+                const stepTime = parseFloat(el.dataset.time);
+                if (time >= stepTime) {
+                    activeIdx = i;
+                }
+            });
+
+            steps.forEach((el, i) => {
+                if (i === activeIdx) {
                     el.classList.add('active');
+                    // Optional: auto-scroll to active element
+                    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 } else {
                     el.classList.remove('active');
                 }
             });
         };
     },
-    viewHistoryImage(dir) {
-        if (State.history.length === 0) return;
+    async extractToLego() {
+        const checkboxes = document.querySelectorAll('.extract-cb:checked');
+        if (checkboxes.length === 0) {
+            UI.toast('Please select at least one step to extract.', 'warning');
+            return;
+        }
+
+        const selectedSteps = Array.from(checkboxes).map(cb => {
+            const idx = parseInt(cb.dataset.idx);
+            return State.timeline[idx];
+        });
+
+        UI.prompt('Extract to Lego Block', [
+            { id: 'service_name', label: 'Service Name', type: 'text', placeholder: 'e.g. web, fortimail, fgt' },
+            { id: 'action_name', label: 'Action Name', type: 'text', placeholder: 'e.g. create_admin_user' },
+            { id: 'description', label: 'Description', type: 'text', placeholder: 'Describe what this block does...' }
+        ], async (vals) => {
+            if (!vals.service_name || !vals.action_name || !vals.description) {
+                UI.toast('All fields are required.', 'error');
+                return;
+            }
+
+            UI.toast('Lego Forge is compiling Python code...', 'info', 'forge_loading');
+            try {
+                const res = await Auth.fetch('/compiler/extract', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        service_name: vals.service_name,
+                        action_name: vals.action_name,
+                        description: vals.description,
+                        steps: selectedSteps
+                    })
+                });
+
+                const data = await res.json();
+                if (res.ok && data.status === 'success') {
+                    UI.toast('Lego block compiled successfully!', 'success');
+                    console.log("Compiled Code:\\n", data.code);
+                    // Optionally show the code in a modal to the user
+                    UI.modal(`<div style="width:700px; padding:20px;">
+                        <h3 style="margin-top:0; color:var(--success);"><i data-lucide="check-circle"></i> Compiled Successfully</h3>
+                        <p style="font-size:13px; color:var(--text-secondary)">Saved to <code>${data.file_path}</code>. It will be available in the registry upon restart.</p>
+                        <pre style="background:#0d1117; color:#c9d1d9; padding:16px; border-radius:8px; font-family:var(--font-mono); font-size:12px; overflow-x:auto;">${data.code}</pre>
+                    </div>`);
+                    lucide.createIcons();
+                } else {
+                    UI.toast(data.detail || data.message || 'Failed to compile Lego block.', 'error');
+                }
+            } catch (e) {
+                UI.toast('Network error during compilation.', 'error');
+                console.error(e);
+            }
+        });
+    },
+    viewHistoryImage(dir) {        if (State.history.length === 0) return;
         if (State.viewerIndex === -1) State.viewerIndex = State.history.length - 1;
         const next = State.viewerIndex + dir;
         if (next < 0 || next >= State.history.length) return;

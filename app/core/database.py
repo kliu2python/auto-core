@@ -62,6 +62,7 @@ class Task(Base):
     enable_uiux = Column(Boolean, default=True)
     language = Column(String, default="English")
     generation_mode = Column(String, default="fuzzy") # fuzzy or precise
+    failure_reason = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     started_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)

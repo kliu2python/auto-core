@@ -100,7 +100,7 @@ You MUST return your analysis EXACTLY in the following JSON format. Do not inclu
             
             response = await asyncio.to_thread(
                 ai_client.chat.completions.create,
-                model="gpt-4o",
+                model="fortiai180-multimodal",
                 messages=[
                     {"role": "system", "content": self._get_system_prompt(language)},
                     {

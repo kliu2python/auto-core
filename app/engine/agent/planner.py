@@ -14,15 +14,21 @@ class Planner:
         if credentials:
             credentials_info = f"Username: {credentials.get('u')}. (Password is available but hidden in logs for security)."
 
-        # Fetch Lego blocks for context
-        from app.core.database import SessionLocal, MetaTestCase
+        # 1. Fetch Lego blocks from Database (Composed/Meta cases)
+        from app.core.database import SessionLocal, MetaTestCase, ComposedTestCase
         db = SessionLocal()
         try:
-            legos = db.query(MetaTestCase).all()
-            lego_list = [f"ID: {l.id} | Name: {l.name} | Tags: {l.tags}" for l in legos]
-            lego_registry = "\n".join(lego_list) if lego_list else "No registered blocks available."
-        except:
-            lego_registry = "Could not fetch registry."
+            db_legos = db.query(ComposedTestCase).filter(ComposedTestCase.tags.contains("meta")).all()
+            db_list = [f"DB_BLOCK | ID: {l.id} | Name: {l.name} | Goal: {l.goal}" for l in db_legos]
+            
+            # 2. Fetch Code-defined Actions from Registry
+            from app.engine.soar.registry import registry
+            code_blocks = registry.get_available_blocks()
+            code_list = [f"CODE_ACTION | Action: {b['action']} | Description: {b['description']} | Params: {list(b['parameters'].keys())}" for b in code_blocks]
+            
+            lego_registry = "AVAILABLE BLOCKS:\n" + "\n".join(db_list + code_list)
+        except Exception as e:
+            lego_registry = f"Registry fetch partial error: {e}"
         finally:
             db.close()
 

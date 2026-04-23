@@ -18,6 +18,17 @@ class PlaywrightDriver(BaseDriver):
     def __init__(self, task_id: str):
         self.task_id = task_id
         self._session_id = f"docker-{task_id}"
+        self.timeline = []
+        self.start_ts = asyncio.get_event_loop().time()
+
+    def _log_action(self, action: str, params: dict):
+        elapsed = asyncio.get_event_loop().time() - self.start_ts
+        self.timeline.append({
+            "action": action,
+            "params": params,
+            "timestamp": elapsed
+        })
+        logger.debug(f"Action Logged: {action} at {elapsed:.2f}s")
 
     @property
     def session_id(self) -> str:
@@ -26,6 +37,40 @@ class PlaywrightDriver(BaseDriver):
     async def run_cmd(self, cmd: str) -> str:
         # Helper to run agent-browser commands via DockerManager
         return DockerManager.run_command(self.task_id, f"agent-browser {cmd}")
+
+    async def _resolve_locator(self, locator: str) -> str:
+        """Resolves @e refs to human-readable CSS selectors or properties."""
+        if not str(locator).startswith("@e"):
+            return locator
+        
+        # JS snippet to find a stable selector for the element
+        # Logic: ID -> data-testid -> Name -> Placeholder -> Tag+Text
+        resolver_script = f"""
+        (function() {{
+            const el = document.querySelector('[data-agent-ref="{locator[1:]}"]');
+            if (!el) return "{locator}";
+            
+            if (el.id) return "#" + el.id;
+            const name = el.getAttribute('name');
+            if (name) return el.tagName.toLowerCase() + '[name="' + name + '"]';
+            const testid = el.getAttribute('data-testid');
+            if (testid) return '[data-testid="' + testid + '"]';
+            const placeholder = el.getAttribute('placeholder');
+            if (placeholder) return 'input[placeholder="' + placeholder + '"]';
+            
+            // Fallback: Tag + visible text snippet
+            const tag = el.tagName.toLowerCase();
+            const text = (el.innerText || el.value || "").trim().substring(0, 20);
+            if (text) return tag + ":has-text(\\"" + text.replace(/\\"/g, "'") + "\\")";
+            
+            return tag + (el.className ? "." + Array.from(el.classList).join(".") : "");
+        }})()
+        """
+        try:
+            resolved = await self.execute_script(resolver_script)
+            return resolved.strip() if resolved else locator
+        except:
+            return locator
 
     async def find(self, locator: str, timeout: int = 10) -> Any:
         # agent-browser doesn't return a handle, but we can verify existence
@@ -38,17 +83,24 @@ class PlaywrightDriver(BaseDriver):
         return await self.find(f"text='{text}'" if exact else f"text*='{text}'")
 
     async def click(self, locator: str) -> None:
+        resolved = await self._resolve_locator(locator)
+        self._log_action("click", {"locator": resolved, "original_ref": str(locator)})
         await self.run_cmd(f"click {locator} --wait 500")
 
     async def scroll_to(self, locator: str, to_top: bool = True) -> None:
         # Basic scroll until visible
+        resolved = await self._resolve_locator(locator)
+        self._log_action("scroll", {"locator": resolved, "original_ref": str(locator)})
         await self.run_cmd(f"scroll down 500") # Simplified
 
     async def shadow_click(self, host_selector: str, inner_css: str) -> None:
         # agent-browser handles shadow DOM via evaluation or specialized selectors if available
+        self._log_action("shadow_click", {"host": host_selector, "inner": inner_css})
         pass
 
     async def type(self, locator: str, text: str, clear: bool = True) -> None:
+        resolved = await self._resolve_locator(locator)
+        self._log_action("type", {"locator": resolved, "text": text, "original_ref": str(locator)})
         await self.run_cmd(f"fill {locator} \"{text}\"")
 
     async def is_visible(self, locator: str, timeout: Optional[int] = None) -> bool:
@@ -117,6 +169,7 @@ class PlaywrightDriver(BaseDriver):
         return data
 
     async def navigate(self, url: str) -> None:
+        self._log_action("navigate", {"url": url})
         await self.run_cmd(f"open \"{url}\" --ignore-https-errors")
         # Give it a moment to load and verify
         await asyncio.sleep(2)
