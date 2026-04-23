@@ -16,13 +16,15 @@ let State = {
     token: localStorage.getItem('token'),
     tasks: [], searchQuery: '', statusFilter: 'all', currentPage: 1, pageSize: 10,
     dashboardTimer: null,
-    workshopFlow: [], 
-    allMaterials: [],
-    materialQuery: '',
     allKnowledge: [],
     kbQuery: '',
-    // Workshop State
-    materialGroupFilter: 'all',
+    // Lego & 2.0 State
+    registry: [], // List of available blocks
+    browserTab: 'test', // 'test', 'tool', 'cred'
+    credentials: [], 
+    activeSkills: [], // Non-linear tools (UIUX, OTP, etc)
+    composedSteps: [], // Current blocks in generator
+    testCases: [], // Saved composed cases
     // Execution Review State
     viewerIndex: -1,
     issues: [],
@@ -30,14 +32,21 @@ let State = {
 };
 
 const UI = {
-    toast(message, type = 'info') {
+    toast(message, type = 'info', key = null) {
+        if (key && localStorage.getItem(`toast_hidden_${key}`)) return;
         const container = document.getElementById('toast-container');
         if (!container) return;
         const toast = document.createElement('div');
         toast.className = `toast ${type}`;
-        toast.innerHTML = `<span>${message}</span>`;
+        
+        let content = `<span>${message}</span>`;
+        if (key) {
+            content += `<div style="margin-left:auto; padding-left:12px; border-left:1px solid #eee; font-size:11px; opacity:0.6; cursor:pointer; white-space:nowrap" onclick="localStorage.setItem('toast_hidden_${key}', 'true'); this.parentElement.remove()">Never show</div>`;
+        }
+        
+        toast.innerHTML = content;
         container.appendChild(toast);
-        setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 500); }, 4000);
+        setTimeout(() => { if(toast.parentElement) { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 500); } }, 4000);
     },
     confirm(message, onConfirm) {
         const overlay = document.createElement('div');
@@ -55,11 +64,17 @@ const UI = {
             <div id="prompt-fields-container">
                 ${fields.map(f => `<div style="margin-bottom:16px; text-align:left">
                     <label style="font-size:12px; font-weight:700; color:var(--text-secondary); display:block; margin-bottom:4px">${f.label}</label>
-                    ${f.type === 'select' 
+                    ${f.type === 'select'
                         ? `<select id="prompt-${f.id}" style="width:100%">${f.options.map(o => `<option value="${o.value}">${o.label}</option>`).join('')}</select>`
-                        : (f.type === 'file' 
-                            ? `<input type="file" id="prompt-${f.id}" style="width:100%" multiple>`
-                            : `<input type="${f.type}" id="prompt-${f.id}" placeholder="${f.placeholder}" style="width:100%">`
+                        : (f.type === 'checkbox'
+                            ? `<div style="display:flex; align-items:center; gap:8px">
+                                 <input type="checkbox" id="prompt-${f.id}" ${f.checked ? 'checked' : ''} style="width:auto">
+                                 <span style="font-size:13px; color:var(--text-main)">${f.description || ''}</span>
+                               </div>`
+                            : (f.type === 'file'
+                                ? `<input type="file" id="prompt-${f.id}" style="width:100%" multiple>`
+                                : `<input type="${f.type}" id="prompt-${f.id}" placeholder="${f.placeholder}" style="width:100%">`
+                              )
                           )
                     }
                 </div>`).join('')}
@@ -76,14 +91,27 @@ const UI = {
             fields.forEach(f => {
                 const el = document.getElementById(`prompt-${f.id}`);
                 if (f.type === 'file') values[f.id] = el.files;
+                else if (f.type === 'checkbox') values[f.id] = el.checked;
                 else values[f.id] = el.value;
             });
             onConfirm(values);
             overlay.remove();
         };
     },
-    showImageDirect(url) {
+    modal(content) {
         const overlay = document.createElement('div');
+        overlay.className = 'overlay';
+        overlay.id = 'active-modal-overlay';
+        overlay.innerHTML = `<div class="card" style="position:relative">${content}</div>`;
+        document.body.appendChild(overlay);
+        // Optional: click outside to close
+        overlay.onclick = (e) => { if (e.target === overlay) UI.closeModal(); };
+    },
+    closeModal() {
+        const modal = document.getElementById('active-modal-overlay');
+        if (modal) modal.remove();
+    },
+    showImageDirect(url) {        const overlay = document.createElement('div');
         overlay.className = 'overlay';
         overlay.style.backgroundColor = 'rgba(0,0,0,0.85)';
         overlay.innerHTML = `<div style="position:relative; max-width:95vw; max-height:95vh">
@@ -105,8 +133,27 @@ const UI = {
         document.body.appendChild(overlay);
         overlay.onclick = () => overlay.remove();
         lucide.createIcons({ props: { query: '.overlay' } });
+    },
+    toggleNavGroup(el) {
+        const group = el.parentElement;
+        const wasExpanded = group.classList.contains('expanded');
+        
+        // 1. Close all other groups
+        document.querySelectorAll('.nav-group').forEach(g => {
+            if (g !== group) g.classList.remove('expanded');
+        });
+
+        // 2. Toggle current group
+        if (!wasExpanded) {
+            group.classList.add('expanded');
+            // 3. Auto-activate first child if it exists
+            const firstChild = group.querySelector('.side-btn');
+            if (firstChild) firstChild.click();
+        } else {
+            group.classList.remove('expanded');
+        }
     }
-    };
+};
 
     const MissionView = {
     render() {
@@ -209,12 +256,23 @@ const UI = {
         switch(State.stage) {
             case 1: 
                 const isReview = !!State.taskId;
-                const loadCreds = (gid) => {
+                const loadCreds = (gid, autoSelectName) => {
                     Auth.fetch('/credentials').then(r=>r.json()).then(creds => {
                         const sel = document.getElementById('credSelect');
                         if(!sel) return;
                         const filtered = creds.filter(c => c.group_id == gid);
                         sel.innerHTML = '<option value="">-- Manual Input --</option>' + filtered.map(c => `<option value="${c.id}" data-u="${c.username}" data-p="${c.password}" data-eu="${c.email_user}" data-ep="${c.email_pass}">${c.name} (${c.username})</option>`).join('');
+                        
+                        if (autoSelectName) {
+                            const target = Array.from(sel.options).find(o => o.text.includes(autoSelectName));
+                            if (target) {
+                                sel.value = target.value;
+                                MissionLogic.applyCredential(sel);
+                            } else if (sel.options.length > 1) {
+                                sel.selectedIndex = 1;
+                                MissionLogic.applyCredential(sel);
+                            }
+                        }
                     });
                 };
                 
@@ -223,11 +281,22 @@ const UI = {
                         const allGroups = await gr.json();
                         const profile = await pr.json();
                         const gs = document.getElementById('groupSelect');
+                        const ui = document.getElementById('urlInput');
                         if(gs) {
                             const options = State.role === 'admin' ? allGroups : profile.groups;
                             gs.innerHTML = options.map(g=>`<option value="${g.id}">${g.name}</option>`).join('');
-                            loadCreds(gs.value);
-                            gs.onchange = (e) => loadCreds(e.target.value);
+                            
+                            const handleGroupChange = (val, text) => {
+                                if (text === 'FIC') {
+                                    if (ui) ui.value = 'https://fic.fortinet.com';
+                                    loadCreds(val, 'fic_test_acc');
+                                } else {
+                                    loadCreds(val);
+                                }
+                            };
+
+                            handleGroupChange(gs.value, gs.options[gs.selectedIndex].text);
+                            gs.onchange = (e) => handleGroupChange(e.target.value, e.target.options[e.target.selectedIndex].text);
                         }
                     });
                 }
@@ -235,10 +304,6 @@ const UI = {
                 reg.innerHTML = `
                 <div class="card form-card">
                     <h3>${isReview ? 'Mission Configuration' : 'Initialize Mission'}</h3>
-                    <div class="form-group">
-                        <label>Target URL</label>
-                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" style="width:100%" ${isReview ? 'disabled' : ''}>
-                    </div>
                     ${!isReview ? `
                     <div class="form-group">
                         <label>Target Group</label>
@@ -248,6 +313,9 @@ const UI = {
                         <label>Group Credentials</label>
                         <select id="credSelect" style="width:100%" onchange="MissionLogic.applyCredential(this)"></select>
                     </div>` : ''}
+                    <div class="form-group">
+                        <label>Target URL</label>
+                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" style="width:100%" ${isReview ? 'disabled' : ''}>
                     <div class="form-group">
                         <label>Mission Goal</label>
                         <textarea id="goalInput" placeholder="Describe..." style="width:100%; height:120px" ${isReview ? 'readonly' : ''}>${isReview ? State.taskGoal : ''}</textarea>
@@ -260,9 +328,15 @@ const UI = {
                             <label style="display:flex; align-items:center; gap:8px; cursor:pointer; text-transform:none"><input type="radio" name="genMode" value="precise" style="width:auto; margin:0"> <span>Precise (Search KB)</span></label>
                         </div>
                     </div>
-                    <div style="margin-top:24px; display:flex; align-items:center; gap:10px; padding:12px; background:var(--background); border-radius:var(--radius-md)">
-                        <input type="checkbox" id="publicToggle" style="width:18px; height:18px; margin:0; cursor:pointer">
-                        <label for="publicToggle" style="font-size:13px; font-weight:600; cursor:pointer; color:var(--text-secondary)">Make Public</label>
+                    <div style="margin-top:24px; display:flex; flex-direction:column; gap:12px; padding:12px; background:var(--background); border-radius:var(--radius-md)">
+                        <div style="display:flex; align-items:center; gap:10px">
+                            <input type="checkbox" id="uiuxToggle" checked style="width:18px; height:18px; margin:0; cursor:pointer">
+                            <label for="uiuxToggle" style="font-size:13px; font-weight:600; cursor:pointer; color:var(--text-secondary)">Enable AI UI/UX Verification (Skill)</label>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:10px">
+                            <input type="checkbox" id="publicToggle" style="width:18px; height:18px; margin:0; cursor:pointer">
+                            <label for="publicToggle" style="font-size:13px; font-weight:600; cursor:pointer; color:var(--text-secondary)">Make Public</label>
+                        </div>
                     </div>
                     <button class="btn btn-blue" style="width:100%; margin-top:32px; height:48px; justify-content:center" onclick="MissionLogic.createNewTask()"><i data-lucide="zap"></i> Start Orchestration</button>` : ''}
                 </div>`; break;
@@ -278,13 +352,14 @@ const UI = {
                         </div>
                         <div class="strategy-list" id="plan-steps-container">
                             ${State.plan.steps.map((s, i) => `
-                                <div class="strategy-item">
+                                <div class="strategy-item ${s.is_lego ? 'lego-matched' : ''}">
                                     <div class="move-actions">
                                         <button class="mini-move-btn" onclick="MissionLogic.moveStep(${i}, -1)" ${(i === 0 || isCompleted) ? 'disabled' : ''}><i data-lucide="chevron-up"></i></button>
                                         <button class="mini-move-btn" onclick="MissionLogic.moveStep(${i}, 1)" ${(i === State.plan.steps.length - 1 || isCompleted) ? 'disabled' : ''}><i data-lucide="chevron-down"></i></button>
                                     </div>
                                     <div class="step-num">${i + 1}</div>
                                     <div class="step-input-box">
+                                        ${s.is_lego ? `<div class="lego-badge"><i data-lucide="package"></i> Registered Lego Block #${s.lego_id}</div>` : ''}
                                         <textarea ${isCompleted ? 'disabled' : ''} oninput="MissionLogic.updateStep(${i}, this.value)">${s.description}</textarea>
                                     </div>
                                     ${!isCompleted ? `
@@ -326,37 +401,38 @@ const UI = {
                     </div>`; break;
             case 4:
                 const historyHtml = State.history.map((h, i) => `
-                    <div class="review-step">
-                        <div class="move-actions" style="margin-right:15px">
-                            <button class="mini-move-btn" onclick="MissionLogic.moveHistoryStep(${i}, -1)" ${i === 0 ? 'disabled' : ''}><i data-lucide="chevron-up"></i></button>
-                            <button class="mini-move-btn" onclick="MissionLogic.moveHistoryStep(${i}, 1)" ${i === State.history.length - 1 ? 'disabled' : ''}><i data-lucide="chevron-down"></i></button>
-                        </div>
+                    <div class="review-step" id="review-step-${i}" data-start="${h.start_ts || 0}" data-end="${h.end_ts || 0}">
                         <div class="review-header" style="flex:1">
                             <span class="step-num">${i + 1}</span>
                             <strong style="color:var(--primary)">${h.action}</strong>
-                            <small style="margin-left:auto; color:var(--text-muted)">${h.timestamp}</small>
-                            ${h.has_crop ? `<button class="btn btn-outline btn-sm" onclick="MissionLogic.saveMaterial('${State.taskId}', '${h.step_num}')" style="margin-left:15px; padding:4px 8px; font-size:10px"><i data-lucide="download" style="width:10px"></i> Save Component</button>` : ''}
-                            <button class="action-icon-btn delete" onclick="MissionLogic.removeHistoryStep(${i})" style="margin-left:10px"><i data-lucide="trash-2" style="width:14px"></i></button>
+                            <small style="margin-left:auto; color:var(--text-muted)">${h.timestamp || ''}</small>
                         </div>
                         <div style="font-size:13px; margin:8px 0; color:var(--text-secondary); line-height:1.5">
-                            <strong>Execution Result:</strong> ${h.desc}
                             ${h.thought ? `<div style="margin-top:8px; padding:8px; background:rgba(0,112,243,0.05); border-radius:4px; font-style:italic; font-size:12px; color:var(--text-muted)"><i data-lucide="brain" style="width:12px; height:12px; vertical-align:middle; margin-right:4px"></i> ${h.thought}</div>` : ''}
                         </div>
-                        ${h.screenshot ? `<img src="data:image/png;base64,${h.screenshot}" class="review-img" onclick="UI.showImage('${h.screenshot}')" style="cursor:zoom-in">` : ''}
                     </div>`).join('');
+                
                 reg.innerHTML = `
-                    <div class="card" style="max-width:1400px; margin:0 auto; padding:32px">
-                        <div style="text-align:center; margin-bottom:32px">
-                            <div style="color:var(--success); font-size:48px; margin-bottom:12px"><i data-lucide="check-circle-2" style="width:64px; height:64px"></i></div>
-                            <h2 style="margin:0">MISSION COMPLETED</h2>
-                            <p style="color:var(--text-muted)">Review and curate your execution timeline into a reusable Case</p>
+                    <div class="execution-container">
+                        <div class="execution-logger" style="width:400px">
+                            <div class="logger-header">MISSION TIMELINE</div>
+                            <div class="log-scroll review-timeline" style="padding:12px">
+                                ${historyHtml || '<p style="text-align:center; padding:40px; color:var(--text-muted)">No steps recorded.</p>'}
+                            </div>
                         </div>
-                        <div class="review-timeline">${historyHtml || '<p style="text-align:center; padding:40px; color:var(--text-muted)">No execution steps recorded.</p>'}</div>
-                        <div style="margin-top:32px; display:flex; gap:16px; justify-content:center">
-                            <button class="btn btn-outline" style="min-width:180px" onclick="MissionLogic.goBack()">Return to Control</button>
-                            <button class="btn btn-blue" style="min-width:180px" onclick="MissionLogic.saveAsCase()"><i data-lucide="archive"></i> Save as Archive Case</button>
+                        <div class="execution-viewer">
+                            <video id="execution-video" controls class="viewer-img" style="background:#000">
+                                <source src="/reports/${State.taskId}/execution.webm" type="video/webm">
+                                Your browser does not support the video tag.
+                            </video>
+                            <div style="position:absolute; top:20px; right:20px">
+                                <button class="btn btn-blue btn-sm" onclick="MissionLogic.saveAsCase()"><i data-lucide="archive"></i> Save as Case</button>
+                            </div>
                         </div>
-                    </div>`; break;
+                    </div>`; 
+                
+                setTimeout(() => MissionLogic.initVideoSync(), 100);
+                break;
         }        const gs = document.getElementById('groupSelect');
         if (gs) Auth.fetch('/groups/list').then(r=>r.json()).then(data => gs.innerHTML = data.map(g=>`<option value="${g.id}">${g.name}</option>`).join(''));
         lucide.createIcons({ props: { query: '#stage-region' } });
@@ -369,7 +445,7 @@ const MissionLogic = {
         const opt = sel.options[sel.selectedIndex];
         if (!opt.value) return;
         // Logic removed: do not append credentials to goal string
-        UI.toast('Credential applied for execution phase', 'info');
+        UI.toast('Credential applied for execution phase', 'info', 'cred_applied');
     },
     async createNewTask() {
         const mode = document.querySelector('input[name="genMode"]:checked').value;
@@ -380,10 +456,10 @@ const MissionLogic = {
             group_id: parseInt(document.getElementById('groupSelect').value), 
             credential_id: credVal ? parseInt(credVal) : null,
             is_public: document.getElementById('publicToggle').checked, 
-            generation_mode: mode 
-        };
-        
-        UI.toast('Initializing mission strategy...', 'info');
+            enable_uiux: document.getElementById('uiuxToggle').checked,
+            generation_mode: mode
+        };        
+        UI.toast('Initializing mission strategy...', 'info', 'init_mission');
         try {
             const res = await (await Auth.fetch('/tasks', { method: 'POST', body: JSON.stringify(p) })).json();
             State.taskId = res.task_id; State.plan = null; State.stage = 0; MissionView.render(); UI.toast('Task Dispatched to AI Planner', 'success');
@@ -434,11 +510,22 @@ const MissionLogic = {
             MissionView.loadDashboardData(); 
         }
     },
-    async dispatchToMQ() { 
-        const op = JSON.stringify(State.plan); State.stage = 0; MissionView.render(); UI.toast('Dispatched', 'success'); 
-        try { const res = await Auth.fetch(`/tasks/${State.taskId}/execute`, { method: 'POST', body: op }); if (!res.ok) UI.toast('Failed', 'error'); } catch (e) { UI.toast('Network error', 'error'); }
-    },
-    async replanTask(tid) {
+    async dispatchToMQ() {
+        const uiuxToggle = document.getElementById('uiuxToggle');
+        const enable_uiux = uiuxToggle ? uiuxToggle.checked : true;
+        const body = {
+            plan_data: State.plan,
+            enable_uiux: enable_uiux
+        };
+        State.stage = 0; MissionView.render(); UI.toast('Dispatched', 'success');
+        try { 
+            const res = await Auth.fetch(`/tasks/${State.taskId}/execute`, { 
+                method: 'POST', 
+                body: JSON.stringify(body) 
+            }); 
+            if (!res.ok) UI.toast('Failed', 'error'); 
+        } catch (e) { UI.toast('Network error', 'error'); }
+    },    async replanTask(tid) {
         UI.confirm(`Regenerate?`, async () => {
             const res = await Auth.fetch(`/tasks/${tid}/replan`, { method: 'POST' });
             if (res.ok) { UI.toast('Triggered', 'success'); if (State.taskId === tid) { State.plan = null; State.stage = 2; MissionView.render(); this.connectWebSocket(tid); } else MissionView.loadDashboardData(); }
@@ -460,21 +547,6 @@ const MissionLogic = {
     removeHistoryStep(index) {
         State.history.splice(index, 1);
         MissionView.render();
-    },
-    async saveMaterial(taskId, stepNum) {
-        UI.prompt('Save Component to Library', [
-            { id: 'name', label: 'Component Name', type: 'text', placeholder: 'e.g. Navigation User Icon' }
-        ], async (vals) => {
-            if (!vals.name) return;
-            try {
-                const res = await Auth.fetch(`/tasks/${taskId}/steps/${stepNum}/save_material`, { 
-                    method: 'POST', 
-                    body: JSON.stringify({ name: vals.name }) 
-                });
-                if (res.ok) { UI.toast('Material added to group library', 'success'); }
-                else { UI.toast('Failed to save material', 'error'); }
-            } catch (e) { UI.toast('Network error', 'error'); }
-        });
     },
     async saveAsCase() {
         if (State.history.length === 0) { UI.toast('No history to save', 'warning'); return; }
@@ -511,6 +583,23 @@ const MissionLogic = {
         if (currentImg && currentImg.screenshot) {
             UI.showImage(currentImg.screenshot);
         }
+    },
+    initVideoSync() {
+        const video = document.getElementById('execution-video');
+        if (!video) return;
+        
+        video.ontimeupdate = () => {
+            const time = video.currentTime;
+            document.querySelectorAll('.review-step').forEach((el, i) => {
+                const start = parseFloat(el.dataset.start);
+                const end = parseFloat(el.dataset.end);
+                if (time >= start && (time <= end || end === 0)) {
+                    el.classList.add('active');
+                } else {
+                    el.classList.remove('active');
+                }
+            });
+        };
     },
     viewHistoryImage(dir) {
         if (State.history.length === 0) return;
@@ -559,9 +648,8 @@ const MissionLogic = {
 
 const Onboarding = {
     steps: [
-        { selector: '.sidebar-brand', title: 'Welcome to AUTO CORE', content: 'This is your AI-powered GUI automation hub. Let’s take a quick tour of the main features.' },
+        { selector: '.sidebar-brand', title: 'Welcome to AUTO CORE', content: 'This is your AI-powered End-to-End Automation Agent. Let’s take a quick tour of the main features.' },
         { selector: '.side-btn[data-tab="tab-task"]', title: 'Mission Control', content: 'Create and orchestrate new automation missions here. You can define goals and watch the AI execute them in real-time.' },
-        { selector: '.side-btn[data-tab="tab-library"]', title: 'Material Registry', content: 'Manage visual UI components. Capture elements from your missions and reuse them across different automation scripts.' },
         { selector: '.side-btn[data-tab="tab-knowledge"]', title: 'Knowledge Base', content: 'Upload product documentation (PDF/MD). The AI uses this "brain" to understand complex workflows and technical details.' },
         { selector: '.side-btn[data-tab="tab-credentials"]', title: 'Credentials Vault', content: 'Securely store test accounts and OTP email settings. The AI automatically fetches verification codes during login flows.' },
         { selector: '.side-btn[data-tab="tab-cases"]', title: 'Case Archive', content: 'Review and refine recorded executions into reusable automation cases. Export them as clean Python/Playwright scripts.' },
@@ -572,10 +660,6 @@ const Onboarding = {
         'tab-task': [
             { selector: '#mission-header', title: 'Create Mission', content: 'Enter a target URL and a clear goal (e.g., "Create a new user"). The AI will plan and execute the steps for you.' },
             { selector: '#task-table-body', title: 'Mission History', content: 'Track current and past missions. You can view live streams or review completed execution timelines.' }
-        ],
-        'tab-library': [
-            { selector: '#library-group-selector', title: 'Component Filtering', content: 'Filter visual components by your authorized groups. Shared assets are available to all members of the same group.' },
-            { selector: '#library-list', title: 'Visual Material', content: 'This library stores crops of UI elements. They are used for visual matching and reliable element detection.' }
         ],
         'tab-knowledge': [
             { selector: '#kb-upload-zone', title: 'Knowledge Ingestion', content: 'Drag and drop PDF or Markdown files here. The system will index them to provide context-aware automation.' },
@@ -593,11 +677,13 @@ const Onboarding = {
     overlay: null, highlight: null, popup: null,
 
     init() {
+        if (localStorage.getItem('onboarding_never_show')) return;
         if (localStorage.getItem('onboarding_dismissed')) return;
         setTimeout(() => this.start(), 1500);
     },
 
     start(steps = null) {
+        if (localStorage.getItem('onboarding_never_show')) return;
         this.currentIndex = 0;
         this.currentTabSteps = steps || this.steps;
         this.renderOverlay();
@@ -605,6 +691,7 @@ const Onboarding = {
     },
 
     startTabTour(tab) {
+        if (localStorage.getItem('onboarding_never_show')) return;
         if (localStorage.getItem(`tour_done_${tab}`)) return;
         const steps = this.tabTours[tab];
         if (steps) {
@@ -645,8 +732,8 @@ const Onboarding = {
             <h3><i data-lucide="sparkles" style="width:18px; color:var(--primary)"></i> ${step.title}</h3>
             <p>${step.content}</p>
             <div class="tour-actions">
-                <div class="tour-progress">${this.currentIndex + 1} / ${this.currentTabSteps.length}</div>
                 <div class="tour-footer">
+                    <button class="tour-btn tour-btn-text" onclick="Onboarding.neverShow()">Never show</button>
                     <button class="tour-btn tour-btn-text" onclick="Onboarding.dismiss()">Dismiss All</button>
                     ${this.currentIndex > 0 ? '<button class="tour-btn" onclick="Onboarding.prev()">Prev</button>' : ''}
                     <button class="tour-btn tour-btn-primary" onclick="Onboarding.next()">
@@ -664,6 +751,7 @@ const Onboarding = {
     },
 
     prev() { if (this.currentIndex > 0) { this.currentIndex--; this.showStep(); } },
+    neverShow() { localStorage.setItem('onboarding_never_show', 'true'); this.end(); },
     dismiss() { localStorage.setItem('onboarding_dismissed', 'true'); this.end(); },
     end() { if (this.overlay) { this.overlay.remove(); this.highlight.remove(); this.popup.remove(); this.overlay = null; } }
 };
@@ -702,9 +790,12 @@ const Auth = {
         const groupBtn = document.querySelector('.side-btn[data-tab="tab-admin-groups"]');
         const toolBtn = document.querySelector('.side-btn[data-tab="tab-admin-tools"]');
 
+        const adminSection = document.querySelector('.admin-only');
+
         if (userBtn) userBtn.style.display = isAdmin ? 'flex' : 'none';
         if (groupBtn) groupBtn.style.display = isAdmin ? 'flex' : 'none';
         if (toolBtn) toolBtn.style.display = isAdmin ? 'flex' : 'none';
+        if (adminSection) adminSection.style.display = isAdmin ? 'block' : 'none';
         MissionView.render();
     },
     logout() { localStorage.clear(); window.location.href = "/static/login.html"; },
@@ -835,11 +926,10 @@ document.querySelectorAll('.side-btn').forEach(btn => {
         btn.classList.add('active');
         const target = (t === 'tab-task') ? document.getElementById('mission-viewport') : document.getElementById(t);
         if (target) target.classList.add('active');
-        if (t === 'tab-task') { State.stage = 0; MissionView.render(); Onboarding.startTabTour('tab-task'); }
-        else if (t === 'tab-library') { loadMaterials(); Onboarding.startTabTour('tab-library'); }
-        else if (t === 'tab-knowledge') { KnowledgeNav.load(); Onboarding.startTabTour('tab-knowledge'); }
+        if (t === 'tab-task') { Generator.load(); }
+        else if (t === 'tab-cases') { CaseArchive.load(); }
+        else if (t === 'tab-knowledge') { ConfigMap.load(); }
         else if (t === 'tab-credentials') { CredentialsVault.load(); Onboarding.startTabTour('tab-credentials'); }
-        else if (t === 'tab-cases') { CaseArchive.load(); Onboarding.startTabTour('tab-cases'); }
         else if (t === 'tab-community') CommunityCenter.load();
         else if (t === 'tab-profile') ProfileView.load();
         else if (t === 'tab-admin-users') AdminPanel.load('users');
@@ -848,522 +938,656 @@ document.querySelectorAll('.side-btn').forEach(btn => {
     };
 });
 
-async function loadMaterials() {
-    const c = document.getElementById('tab-library');
-    c.innerHTML = `
-        <div class="table-header-row">
-            <div class="header-title-box"><i data-lucide="zap"></i><h2>Workshop</h2></div>
-            <div class="filter-controls" style="margin-left:auto; display:flex; gap:12px; align-items:center">
-                <div class="search-wrapper" style="width:200px; margin-bottom:0">
-                    <input type="text" id="matSearch" placeholder="Search components...">
-                </div>
-                <select id="matGroupFilter" style="width:180px">
-                    <option value="">-- Select Group --</option>
-                </select>
-            </div>
-        </div>
-        <div class="workshop-container">
-            <aside class="workshop-sidebar">
-                <div class="card" style="padding:0; height:100%; display:flex; flex-direction:column; position:relative">
-                    <div class="workshop-tabs">
-                        <button class="w-tab active" data-wtab="ui"><i data-lucide="image" style="width:14px"></i> UI</button>
-                        <button class="w-tab" data-wtab="tools"><i data-lucide="wrench" style="width:14px"></i> Tool</button>
-                        <button class="w-tab" data-wtab="macros"><i data-lucide="zap" style="width:14px"></i> Common</button>
-                        <button class="w-tab" data-wtab="creds"><i data-lucide="key" style="width:14px"></i> Cred</button>
-                    </div>
-                    <div id="material-list-scroll" style="overflow-y:auto; flex:1; padding:12px"></div>
-                    
-                    <!-- Selective Group Overlay -->
-                    <div id="group-selection-overlay" style="position:absolute; inset:0; background:rgba(255,255,255,0.9); backdrop-filter:blur(4px); z-index:100; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:20px; border-radius:var(--radius-lg)">
-                        <div style="background:var(--background); width:64px; height:64px; border-radius:50%; display:flex; align-items:center; justify-content:center; margin-bottom:16px; border:1px solid var(--border)">
-                            <i data-lucide="layers" style="width:32px; color:var(--text-muted)"></i>
-                        </div>
-                        <h4 style="margin:0 0 8px 0">Select a Group</h4>
-                        <p style="font-size:12px; color:var(--text-muted); margin:0">Please select a group from the top filter to load asset library.</p>
-                    </div>
-                </div>
-            </aside>
-            <main class="workshop-canvas">
-                <div class="canvas-header">
-                    <div style="display:flex; align-items:center; gap:8px">
-                        <i data-lucide="pen-tool" style="width:18px; color:var(--primary)"></i>
-                        <h3>Mission Composer</h3>
-                    </div>
-                    <span class="badge badge-blue" id="step-count">0 Steps</span>
-                </div>
-                <div class="canvas-body" id="flow-canvas-body"></div>
-                <div class="canvas-footer">
-                    <button class="btn btn-outline" onclick="Workshop.clearFlow()">Clear Canvas</button>
-                    <button class="btn btn-blue" onclick="Workshop.generateScript()">Generate Mission</button>
-                </div>
-            </main>
-        </div>`;
-    
-    const gRes = await Auth.fetch('/groups/list');
-    const gData = await gRes.json();
-    
-    const gsel = document.getElementById('matGroupFilter');
-    gData.forEach(g => {
-        const opt = document.createElement('option');
-        opt.value = g.id; opt.innerText = g.name;
-        gsel.appendChild(opt);
-    });
-    
-    gsel.onchange = async (e) => { 
-        State.materialGroupFilter = e.target.value; 
-        const overlay = document.getElementById('group-selection-overlay');
-        const list = document.getElementById('material-list-scroll');
-        
-        if (State.materialGroupFilter) {
-            if(overlay) overlay.style.display = 'none';
-            list.innerHTML = '<div style="text-align:center; padding:40px"><div class="spinner" style="margin:0 auto"></div></div>';
-            const mRes = await Auth.fetch('/get_materials');
-            const mData = await mRes.json();
-            State.allMaterials = mData.materials;
-            Workshop.renderAssets('ui'); 
-        } else {
-            if(overlay) overlay.style.display = 'flex';
-            list.innerHTML = '';
-        }
-    };
-
-    document.querySelectorAll('.w-tab').forEach(tab => {
-        tab.onclick = () => {
-            document.querySelectorAll('.w-tab').forEach(t => t.classList.remove('active'));
-            tab.classList.add('active');
-            Workshop.renderAssets(tab.dataset.wtab);
-        };
-    });
-
-    document.getElementById('matSearch').oninput = (e) => { 
-        State.materialQuery = e.target.value; 
-        const activeTab = document.querySelector('.w-tab.active').dataset.wtab;
-        Workshop.renderAssets(activeTab); 
-    };
-    
-    if (State.materialGroupFilter && State.materialGroupFilter !== 'all') {
-        gsel.dispatchEvent(new Event('change'));
-    }
-    
-    lucide.createIcons({ props: { query: '#tab-library' } });
-}
-
-const Workshop = {
-    async renderAssets(type) {
-        const list = document.getElementById('material-list-scroll');
-        if (!State.materialGroupFilter) {
-            list.innerHTML = '<div style="text-align:center; color:var(--text-muted); padding:40px">Select a group to load assets</div>';
-            return;
-        }
-
-        if (type === 'ui') {
-            const filtered = State.allMaterials.filter(m => {
-                const matchName = m.name.toLowerCase().includes(State.materialQuery.toLowerCase());
-                const matchGroup = m.group_id == State.materialGroupFilter;
-                return matchName && matchGroup;
-            });
-            
-            list.innerHTML = filtered.map(m => `
-                <div class="material-mini-card">
-                    <div class="card-click-area" onclick="Workshop.addToFlow('UI Component', '${m.name}', '${m.url}')">
-                        <img src="${m.url}">
-                        <div style="font-size:11px; font-weight:700; margin-top:4px">${m.name}</div>
-                    </div>
-                    <div class="add-btn" onclick="Workshop.addToFlow('UI Component', '${m.name}', '${m.url}')"><i data-lucide="plus"></i></div>
-                </div>`).join('') || '<div style="text-align:center; color:var(--text-muted); padding:20px">No components found</div>';
-        } else if (type === 'tools') {
-            const tools = [
-                { name: 'Fetch OTP', action: 'fetch_otp', icon: 'mail', desc: 'Read verification code from email' },
-                { name: 'Wait 5s', action: 'wait', icon: 'clock', desc: 'Pause execution for page loading' },
-                { name: 'Scroll & Find', action: 'scroll_find', icon: 'mouse-pointer-2', desc: 'Scroll down until an element is found' },
-                { name: 'Custom Input', action: 'input', icon: 'type', desc: 'Type manual text or dynamic values' }
-            ];
-            list.innerHTML = tools.map(t => `
-                <div class="tool-mini-card" onclick="Workshop.addToFlow('Tool', '${t.name}', '${t.action}')">
-                    <div style="display:flex; align-items:center; gap:10px">
-                        <div class="tool-icon-box"><i data-lucide="${t.icon}"></i></div>
-                        <div>
-                            <div style="font-size:12px; font-weight:700">${t.name}</div>
-                            <div style="font-size:10px; color:var(--text-muted)">${t.desc}</div>
-                        </div>
-                    </div>
-                    <i data-lucide="plus" style="width:14px; color:var(--primary)"></i>
-                </div>`).join('');
-        } else if (type === 'macros') {
-            const macros = [
-                { name: 'Login Flow', action: 'macro_login', icon: 'log-in', desc: 'Full authentication sequence' },
-                { name: 'Logout Flow', action: 'macro_logout', icon: 'log-out', desc: 'Session termination sequence' }
-            ];
-            list.innerHTML = macros.map(t => `
-                <div class="tool-mini-card" onclick="Workshop.addToFlow('Macro', '${t.name}', '${t.action}')">
-                    <div style="display:flex; align-items:center; gap:10px">
-                        <div class="tool-icon-box" style="background:var(--primary-glow); color:var(--primary)"><i data-lucide="${t.icon}"></i></div>
-                        <div>
-                            <div style="font-size:12px; font-weight:700">${t.name}</div>
-                            <div style="font-size:10px; color:var(--text-muted)">${t.desc}</div>
-                        </div>
-                    </div>
-                    <i data-lucide="plus" style="width:14px; color:var(--primary)"></i>
-                </div>`).join('');
-        } else if (type === 'creds') {
-            const creds = await (await Auth.fetch('/credentials')).json();
-            const filtered = creds.filter(c => c.group_id == State.materialGroupFilter);
-            list.innerHTML = filtered.map(c => `
-                <div class="tool-mini-card" onclick="Workshop.addToFlow('Credential', '${c.name}', '${c.username}')">
-                    <div style="display:flex; align-items:center; gap:10px">
-                        <div class="tool-icon-box" style="background:var(--success-bg); color:var(--success)"><i data-lucide="shield-check"></i></div>
-                        <div>
-                            <div style="font-size:12px; font-weight:700">${c.name}</div>
-                            <div style="font-size:10px; color:var(--text-muted)">User: ${c.username}</div>
-                        </div>
-                    </div>
-                    <i data-lucide="plus" style="width:14px; color:var(--primary)"></i>
-                </div>`).join('') || '<div style="text-align:center; color:var(--text-muted); padding:20px">No credentials found for this group</div>';
-        }
-        lucide.createIcons({ props: { query: '#material-list-scroll' } });
-    },
-    async addToFlow(type, name, data) { 
-        if (data === 'macro_login') {
-            const creds = await (await Auth.fetch('/credentials')).json();
-            const filtered = creds.filter(c => c.group_id == State.materialGroupFilter);
-            
-            UI.prompt('Configure Login Flow', [
-                { id: 'mode', label: 'Auth Method', type: 'select', options: [
-                    { value: 'preset', label: 'Use Preset Credential' },
-                    { value: 'manual', label: 'Manual Input' }
-                ]},
-                { id: 'cred_id', label: 'Select Credential', type: 'select', options: filtered.map(c => ({ value: c.id, label: c.name })) },
-                { id: 'user', label: 'Username (Manual)', type: 'text', placeholder: 'admin' },
-                { id: 'pass', label: 'Password (Manual)', type: 'password', placeholder: '****' },
-                { id: 'has_otp', label: 'Requires OTP?', type: 'select', options: [{value: 'no', label: 'No'}, {value: 'yes', label: 'Yes'}] }
-            ], (vals) => {
-                const config = { ...vals };
-                if (vals.mode === 'preset') {
-                    const selected = filtered.find(c => c.id == vals.cred_id);
-                    config.display = `Preset: ${selected ? selected.name : 'Unknown'}`;
-                } else {
-                    config.display = `Manual: ${vals.user}`;
-                }
-                State.workshopFlow.push({ id: Date.now(), type, name, data, config }); 
-                this.renderFlow();
-            });
-            return;
-        }
-        State.workshopFlow.push({ id: Date.now(), type, name, data }); 
-        this.renderFlow(); 
-    },
-    removeFromFlow(id) { State.workshopFlow = State.workshopFlow.filter(s => s.id !== id); this.renderFlow(); },
-    clearFlow() { State.workshopFlow = []; this.renderFlow(); },
-    renderFlow() {
-        const canvas = document.getElementById('flow-canvas-body'), count = document.getElementById('step-count');
-        count.innerText = `${State.workshopFlow.length} Steps`;
-        canvas.innerHTML = State.workshopFlow.map(s => {
-            let icon = 'component';
-            if (s.type === 'Tool') icon = 'wrench';
-            if (s.type === 'Credential') icon = 'key';
-            if (s.type === 'Macro') icon = 'zap';
-            
-            const info = s.config ? `<div style="font-size:10px; color:var(--text-muted)">${s.config.display}</div>` : '';
-            
-            return `<div class="flow-step">
-                <div class="step-type-badge ${s.type.toLowerCase()}">${s.type}</div>
-                <div class="step-main">
-                    ${s.type === 'UI Component' ? `<img src="${s.data}">` : `<div class="step-icon-box"><i data-lucide="${icon}"></i></div>`}
-                    <div class="step-info">
-                        <div>${s.name}</div>
-                        ${info}
-                    </div>
-                </div>
-                <div class="remove-btn" onclick="Workshop.removeFromFlow(${s.id})"><i data-lucide="trash-2"></i></div>
-            </div>`;
-        }).join('');
-        lucide.createIcons({ props: { query: '#flow-canvas-body' } });
-    },
-    async generateScript() {
-        if (State.workshopFlow.length === 0) { UI.toast('Flow is empty', 'warning'); return; }
-        
-        const groupName = document.querySelector('#matGroupFilter option:checked').text;
-        UI.prompt('Generate Mission', [
-            { id: 'name', label: 'Mission Name', type: 'text', placeholder: 'e.g. FGT Dashboard Login' },
-            { id: 'url', label: 'Initial URL', type: 'text', placeholder: 'https://...' }
-        ], async (vals) => {
-            if (!vals.name || !vals.url) return;
-            const res = await (await Auth.fetch('/tasks', { 
-                method: 'POST', 
-                body: JSON.stringify({
-                    url: vals.url,
-                    goal: vals.name,
-                    group_id: parseInt(State.materialGroupFilter),
-                    generation_mode: 'precise'
-                }) 
-            })).json();
-            
-            if (res.status === 'planning_dispatched') {
-                const plan = {
-                    test_case_name: vals.name,
-                    steps: State.workshopFlow.reduce((acc, s, i) => {
-                        if (s.data === 'scroll_find') {
-                            const next = State.workshopFlow[i+1];
-                            const target = next ? next.name : "target element";
-                            acc.push({ 
-                                step_number: acc.length + 1, 
-                                description: `Scroll down the page until the component '${target}' is found and visible.`, 
-                                expected_result: "Element is visible." 
-                            });
-                        } else if (s.type === 'UI Component') {
-                            const prev = State.workshopFlow[i-1];
-                            const desc = (prev && prev.data === 'scroll_find') ? `Click the identified component: ${s.name}` : `Locate and click the UI component: ${s.name}`;
-                            acc.push({ step_number: acc.length + 1, description: desc, expected_result: "Action performed." });
-                        } else if (s.type === 'Tool') {
-                            let dText = "";
-                            if (s.data === 'fetch_otp') dText = "Perform 2FA: Fetch verification code from email.";
-                            else if (s.data === 'wait') dText = "Wait for 5 seconds.";
-                            else dText = `Interaction: ${s.name}`;
-                            acc.push({ step_number: acc.length + 1, description: dText, expected_result: "Done." });
-                        } else if (s.type === 'Macro') {
-                            if (s.data === 'macro_login') {
-                                const credInfo = s.config.mode === 'preset' ? `preset credentials` : `manual credentials (user: ${s.config.user})`;
-                                acc.push({ step_number: acc.length + 1, description: `Navigate to the login page and authenticate using ${credInfo}.`, expected_result: "Login form submitted." });
-                                if (s.config.has_otp === 'yes') {
-                                    acc.push({ step_number: acc.length + 1, description: "Handle Multi-Factor Authentication: Fetch the OTP code and complete the verification.", expected_result: "MFA successful, dashboard loaded." });
-                                }
-                            } else if (s.data === 'macro_logout') {
-                                acc.push({ step_number: acc.length + 1, description: "Terminate the current session by locating and clicking the 'Logout' or 'Sign Out' button.", expected_result: "User is logged out and redirected to the landing page." });
-                            }
-                        } else if (s.type === 'Credential') {
-                            acc.push({ step_number: acc.length + 1, description: `Authentication: Use credentials for '${s.name}' to login.`, expected_result: "Logged in." });
-                        }
-                        return acc;
-                    }, [])
-                };
-                
-                await Auth.fetch(`/tasks/${res.task_id}/execute`, { 
-                    method: 'POST', 
-                    body: JSON.stringify(plan) 
-                });
-                
-                UI.toast('Mission Started', 'success');
-                State.workshopFlow = [];
-                document.querySelector('.side-btn[data-tab="tab-task"]').click();
-                MissionLogic.openTask(res.task_id);
-            }
-        });
+const Generator = {
+    load() {
+        MissionView.render();
     }
 };
 
 const CaseArchive = {
+    view: 'missions', 
+    page: 1,
+    pageSize: 10,
+    filters: { search: '', project: '', tag: '' },
+
     async load() {
+        window.CaseArchive = CaseArchive;
         const c = document.getElementById('tab-cases');
         c.innerHTML = `
             <div class="table-header-row">
-                <div class="header-title-box"><i data-lucide="archive"></i><h2>Case Archive</h2></div>
+                <div class="header-title-box"><i data-lucide="library"></i><h2>Library Management</h2></div>
+                <div class="header-nav-tabs" style="margin-left: 40px; display: flex; gap: 20px;">
+                    <button class="tab-link ${this.view === 'missions' ? 'active' : ''}" onclick="CaseArchive.switchView('missions')">Test Cases</button>
+                    <button class="tab-link ${this.view === 'legos' ? 'active' : ''}" onclick="CaseArchive.switchView('legos')">Craft Space</button>
+                </div>
+            </div>
+            <div id="library-main-content"></div>`;
+
+        await this.list();
+        this.render();
+    },
+    async switchView(v) {
+        this.view = v;
+        this.page = 1;
+        // Update tab styling immediately
+        document.querySelectorAll('.header-nav-tabs .tab-link').forEach(btn => {
+            const isTarget = (v === 'missions' && btn.innerText.includes('Test Cases')) || 
+                             (v === 'legos' && btn.innerText.includes('Craft Space'));
+            btn.classList.toggle('active', isTarget);
+        });
+        await this.list();
+        this.render();
+    },
+    async list() {
+        try {
+            const endpoint = this.view === 'missions' ? '/cases' : '/lego/registry';
+            const res = await Auth.fetch(endpoint);
+            const data = await res.json();
+            if (this.view === 'missions') State.testCases = data;
+            else State.registry = data;
+        } catch (e) { UI.toast('Failed to load library data', 'error'); }
+    },
+    render() {
+        const container = document.getElementById('library-main-content');
+        if (!container) return;
+        if (this.view === 'missions') this.renderTestCasesTable(container);
+        else this.renderCraftSpace(container);
+    },
+
+    renderTestCasesTable(container) {
+        let filtered = (State.testCases || []).filter(i => {
+            const matchSearch = (i.name || "").toLowerCase().includes(this.filters.search.toLowerCase());
+            const matchProject = !this.filters.project || i.group_name === this.filters.project;
+            const matchTag = !this.filters.tag || (i.tags && i.tags.includes(this.filters.tag));
+            return matchSearch && matchProject && matchTag;
+        });
+
+        const total = filtered.length;
+        const totalPages = Math.ceil(total / this.pageSize) || 1;
+        const start = (this.page - 1) * this.pageSize;
+        const paginated = filtered.slice(start, start + this.pageSize);
+
+        container.innerHTML = `
+            <div class="filter-bar">
+                <div class="filter-group">
+                    <input type="text" id="case-search" placeholder="Search name..." class="btn-outline btn-sm" value="${this.filters.search}" oninput="CaseArchive.setFilter('search', this.value)">
+                    <select id="filter-project" class="btn-outline btn-sm" onchange="CaseArchive.setFilter('project', this.value)"></select>
+                </div>
+                <div class="pagination-controls" style="margin-left:auto; display:flex; align-items:center; gap:12px">
+                    <button class="btn btn-outline btn-sm" onclick="CaseArchive.prevPage()"><i data-lucide="chevron-left"></i></button>
+                    <span style="font-size:12px; font-weight:700">${this.page} / ${totalPages}</span>
+                    <button class="btn btn-outline btn-sm" onclick="CaseArchive.nextPage()"><i data-lucide="chevron-right"></i></button>
+                </div>
             </div>
             <div class="card" style="padding:0; overflow:hidden">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Goal</th>
-                            <th>Group</th>
-                            <th>Creator</th>
-                            <th>Scope</th>
-                            <th style="width:120px">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody id="case-table-body">
-                        <tr><td colspan="5" style="text-align:center; padding:40px"><div class="spinner" style="margin:0 auto"></div></td></tr>
+                <table class="library-table">
+                    <thead><tr><th>Test Case Name</th><th>Project</th><th>Tags</th><th style="width:180px">Actions</th></tr></thead>
+                    <tbody>
+                        ${paginated.length ? paginated.map(c => `
+                            <tr class="${c.is_disabled ? 'status-disabled' : ''}">
+                                <td><div style="font-weight:700">${c.name}</div><div style="font-size:11px; opacity:0.6">${c.url}</div></td>
+                                <td><span class="badge badge-blue">${c.group_name}</span></td>
+                                <td><div style="display:flex; flex-wrap:wrap; gap:4px">${(c.tags || []).map(t => `<span class="tag-badge">${t}</span>`).join('')}</div></td>
+                                <td>
+                                    <div style="display:flex; gap:6px">
+                                        <button class="btn btn-blue btn-xs" onclick="CaseArchive.run('${c.id}')" title="Run Now" ${c.is_disabled ? 'disabled' : ''}><i data-lucide="play"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.loadToCanvas('${c.id}')" title="Edit Logic"><i data-lucide="edit-3"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.toggleStatus('${c.id}')" title="${c.is_disabled ? 'Enable' : 'Disable'}"><i data-lucide="${c.is_disabled ? 'eye' : 'eye-off'}"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewReports('${c.id}')" title="Execution Reports"><i data-lucide="file-text"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewHistory('${c.id}')" title="Audit History"><i data-lucide="history"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.editTags('${c.id}')" title="Tags"><i data-lucide="tag"></i></button>
+                                        <button class="btn btn-outline btn-xs btn-danger" onclick="CaseArchive.deleteCase('${c.id}')" title="Delete"><i data-lucide="trash-2"></i></button>
+                                    </div>
+                                </td>
+                            </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:40px; color:var(--text-muted)">No test cases yet.</td></tr>'}
                     </tbody>
                 </table>
             </div>`;
-        
-        const res = await (await Auth.fetch('/get_scripts')).json();
-        State.scripts = res.scripts;
-        
-        document.getElementById('case-table-body').innerHTML = State.scripts.map(s => `
-            <tr>
-                <td><strong>${s.goal}</strong><br><small style="color:var(--text-muted)">${s.task_id}</small></td>
-                <td><span class="badge badge-blue">${s.group_name || 'N/A'}</span></td>
-                <td><div style="display:flex; align-items:center; gap:8px"><i data-lucide="user" style="width:12px"></i> ${s.creator || 'N/A'}</div></td>
-                <td><span class="badge ${s.scope==='shared'?'badge-green':'badge-orange'}">${s.scope.toUpperCase()}</span></td>
-                <td>
-                    <div style="display:flex; gap:8px">
-                        <button class="btn btn-blue btn-icon-only" onclick="CaseArchive.runDirectly('${s.task_id}')" title="Run in Background"><i data-lucide="play-circle"></i></button>
-                        <button class="btn btn-outline btn-icon-only" onclick="CaseArchive.viewDetails('${s.task_id}')" title="View Case Details"><i data-lucide="eye"></i></button>
-                        <button class="btn btn-outline btn-icon-only" onclick="CaseArchive.viewHistory('${s.task_id}')" title="Execution History"><i data-lucide="history"></i></button>
-                        <button class="btn btn-red-outline btn-icon-only" onclick="CaseArchive.deleteScript('${s.task_id}')" title="Delete Case"><i data-lucide="trash-2"></i></button>
-                    </div>
-                </td>
-            </tr>`).join('') || '<tr><td colspan="5" style="text-align:center; padding:40px; color:var(--text-muted)">No cases found.</td></tr>';
-        
-        lucide.createIcons({ props: { query: '#tab-cases' } });
+        this.loadFilterOptions();
+        lucide.createIcons({ props: { query: '#library-main-content' } });
     },
-    async deleteScript(id) {
-        UI.confirm('Delete this case and its associated Python script?', async () => {
-            const res = await Auth.fetch(`/scripts/${id}`, { method: 'DELETE' });
-            if (res.ok) { UI.toast('Case deleted', 'success'); this.load(); }
+
+    renderCraftSpace(container) {
+        container.innerHTML = `
+            <div class="workshop-layout" style="height: calc(100vh - 180px)">
+                <aside class="component-browser">
+                    <div class="browser-header"><i data-lucide="package"></i><span>Logic Blocks</span></div>
+                    <div class="browser-tabs">
+                        <div class="browser-tab ${State.browserTab==='test'?'active':''}" onclick="CaseArchive.setBrowserTab('test')">Test</div>
+                        <div class="browser-tab ${State.browserTab==='tool'?'active':''}" onclick="CaseArchive.setBrowserTab('tool')">Tool</div>
+                        <div class="browser-tab ${State.browserTab==='cred'?'active':''}" onclick="CaseArchive.setBrowserTab('cred')">Cred</div>
+                    </div>
+                    <div class="browser-search"><input type="text" id="browser-search-input" placeholder="Search..." oninput="CaseArchive.renderRegistryList(this.value)"></div>
+                    <div id="registry-list" class="component-list"></div>
+                </aside>
+                <main class="assembly-workspace">
+                    <div class="assembly-header">
+                        <div class="header-title-box"><h2>Assembly Canvas</h2></div>
+                        <div class="assembly-actions">
+                            <button class="btn btn-outline btn-sm" onclick="window.CaseArchive.clearCanvas()">Clear</button>
+                            <button class="btn btn-blue btn-sm" onclick="window.CaseArchive.saveCanvas()">Save to Library</button>
+                        </div>
+                    </div>
+                    <div id="skills-area" class="active-skills-bar"></div>
+                    <div id="composed-canvas" class="assembly-line"></div>
+                    <div class="ai-architect-area">
+                        <div id="ai-chat-history" class="ai-chat-history"></div>
+                        <div class="ai-chat-input-box">
+                            <textarea id="ai-architect-input" placeholder="Ask AI to build a flow..." onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); window.CaseArchive.askAI(); }"></textarea>
+                            <button class="ai-send-btn" onclick="window.CaseArchive.askAI()"><i data-lucide="send"></i></button>
+                        </div>
+                    </div>
+                </main>
+            </div>`;
+        this.renderRegistryList();
+        this.renderComposedCanvas();
+        lucide.createIcons({ props: { query: '#library-main-content' } });
+    },
+
+    setBrowserTab(tab) {
+        State.browserTab = tab;
+        const tabs = document.querySelectorAll('.browser-tab');
+        tabs.forEach(t => {
+            t.classList.toggle('active', t.innerText.toLowerCase() === tab);
         });
+        
+        if (tab === 'test') {
+            // Load both registry and meta-tagged cases
+            Promise.all([
+                Auth.fetch('/lego/registry').then(r=>r.json()),
+                Auth.fetch('/cases?meta_only=true').then(r=>r.json())
+            ]).then(([registry, metaCases]) => {
+                State.registry = registry;
+                State.metaCases = metaCases;
+                this.renderRegistryList(document.getElementById('browser-search-input')?.value || '');
+            }).catch(err => {
+                console.error('Failed to load blocks:', err);
+                UI.toast('Failed to load logic blocks', 'error');
+            });
+        } else if (tab === 'cred' && !State.credentials.length) {
+            Auth.fetch('/credentials').then(r=>r.json()).then(data => {
+                State.credentials = data;
+                this.renderRegistryList(document.getElementById('browser-search-input')?.value || '');
+            });
+        }
+        this.renderRegistryList(document.getElementById('browser-search-input')?.value || '');
     },
-    async viewDetails(scriptId) {
-        try {
-            const res = await (await Auth.fetch(`/scripts/${scriptId}`)).json();
+
+    renderRegistryList(query = '') {
+        const list = document.getElementById('registry-list');
+        if (!list) return;
+        
+        let html = '';
+        const q = query.toLowerCase();
+
+        if (State.browserTab === 'test') {
+            const basic = (State.registry || []).filter(b => (b.name||"").toLowerCase().includes(q)).map(b => `
+                <div class="comp-item" onclick="CaseArchive.addBlockToCanvas('${b.name}')">
+                    <div class="comp-name">${b.name}</div>
+                    <div class="comp-tags">${(b.tags || []).map(t => `<span class="tag-badge min">${t}</span>`).join('')}</div>
+                </div>`);
             
-            const overlay = document.createElement('div');
-            overlay.className = 'overlay';
-            overlay.innerHTML = `
-                <div class="card" style="width:1000px; height:80vh; display:flex; flex-direction:column; background:var(--bg-secondary); border:1px solid var(--border)">
-                    <div style="padding:20px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center">
-                        <div style="display:flex; align-items:center; gap:12px">
-                            <i data-lucide="code" class="text-primary"></i>
-                            <h3 style="margin:0">Case Details: ${scriptId}</h3>
-                        </div>
-                        <button class="btn btn-icon-only" onclick="this.closest('.overlay').remove()"><i data-lucide="x"></i></button>
+            const meta = (State.metaCases || []).filter(c => c.name.toLowerCase().includes(q)).map(c => `
+                <div class="comp-item" style="border-left-color:var(--primary)" onclick="CaseArchive.addMetaCaseToCanvas('${c.id}')">
+                    <div class="comp-name"><i data-lucide="layers" style="width:12px; margin-right:4px"></i>${c.name}</div>
+                    <div class="comp-tags"><span class="tag-badge min" style="background:var(--primary); color:white">META</span></div>
+                </div>`);
+                
+            html = [...basic, ...meta].join('');
+        } else if (State.browserTab === 'tool') {
+            const tools = [
+                { name: 'uiux_evaluator', desc: 'AI UI/UX Verification', icon: 'eye' },
+                { name: 'otp_fetcher', desc: 'Email OTP Retriever', icon: 'mail' }
+            ].filter(t => t.name.includes(q) || t.desc.toLowerCase().includes(q));
+            
+            html = tools.map(t => `
+                <div class="comp-item tool" onclick="CaseArchive.toggleSkill('${t.name}', '${t.icon}')">
+                    <div class="comp-name"><i data-lucide="${t.icon}" style="width:12px; margin-right:4px"></i>${t.name}</div>
+                    <div class="comp-desc" style="font-size:11px; color:var(--text-muted)">${t.desc}</div>
+                </div>`).join('');
+        } else if (State.browserTab === 'cred') {
+            const filtered = (State.credentials || []).filter(c => c.name.toLowerCase().includes(q) || c.username.toLowerCase().includes(q));
+            html = filtered.map(c => `
+                <div class="comp-item cred" onclick="CaseArchive.injectCredential('${c.id}')">
+                    <div class="comp-name"><i data-lucide="key" style="width:12px; margin-right:4px"></i>${c.name}</div>
+                    <div class="comp-desc" style="font-size:11px; color:var(--text-muted)">${c.username}</div>
+                </div>`).join('');
+        }
+        
+        list.innerHTML = html || '<div style="padding:20px; text-align:center; color:var(--text-muted)">No items found.</div>';
+        lucide.createIcons({ props: { query: '#registry-list' } });
+    },
+
+    toggleSkill(name, icon) {
+        if (!icon) {
+            const existing = State.activeSkills.find(s => s.name === name);
+            if (existing) icon = existing.icon;
+        }
+        if (State.activeSkills.find(s => s.name === name)) {
+            State.activeSkills = State.activeSkills.filter(s => s.name !== name);
+        } else {
+            State.activeSkills.push({ name, icon });
+        }
+        this.renderSkillsBar();
+        UI.toast(`Skill ${name} updated`, 'info');
+    },
+
+    renderSkillsBar() {
+        const bar = document.getElementById('skills-area');
+        if (!bar) return;
+        if (!State.activeSkills.length) {
+            bar.innerHTML = '<span style="font-size:12px; color:var(--text-muted)">No active agentic skills. Add from Tool tab.</span>';
+            return;
+        }
+        bar.innerHTML = '<span style="font-size:12px; font-weight:700; color:var(--text-secondary); margin-right:8px">Active Skills:</span>' + 
+            State.activeSkills.map(s => `
+                <div class="skill-chip">
+                    <i data-lucide="${s.icon}"></i>
+                    <span>${s.name}${s.linked_email ? ` (${s.linked_email})` : ''}</span>
+                    <i data-lucide="x" class="remove-skill" onclick="CaseArchive.toggleSkill('${s.name}')"></i>
+                </div>
+            `).join('');
+        lucide.createIcons({ props: { query: '#skills-area' } });
+    },
+
+    injectCredential(id) {
+        const cred = State.credentials.find(c => c.id == id);
+        if (!cred) return;
+        
+        // 1. Smart Login Injection/Fill
+        let loginStep = State.composedSteps.find(s => s.action === 'core.web.login' || s.action.includes('login'));
+        const loginParams = { username: cred.username, password: cred.password };
+        
+        if (loginStep) {
+            loginStep.params = { ...(loginStep.params || {}), ...loginParams };
+            loginStep.thought = `Auto-filled with ${cred.name}`;
+            UI.toast(`Auto-filled login step with ${cred.name}`, 'success');
+        } else {
+            State.composedSteps.unshift({ 
+                id: Date.now()+Math.random(), 
+                action: 'core.web.login', 
+                params: loginParams, 
+                thought: `Initialize session with ${cred.name}` 
+            });
+            UI.toast(`Injected login step with ${cred.name}`, 'success');
+        }
+
+        // 2. Automated OTP Association
+        if (cred.email_user && cred.email_pass) {
+            const otpSkill = { 
+                name: 'otp_fetcher', 
+                icon: 'mail', 
+                linked_email: cred.email_user, 
+                email_pass: cred.email_pass 
+            };
+            const existingIdx = State.activeSkills.findIndex(s => s.name === 'otp_fetcher');
+            if (existingIdx !== -1) {
+                State.activeSkills[existingIdx] = otpSkill;
+                UI.toast(`OTP Fetcher linked to ${cred.email_user}`, 'info');
+            } else {
+                State.activeSkills.push(otpSkill);
+                UI.toast(`OTP Skill enabled & linked to ${cred.email_user}`, 'success');
+            }
+        }
+        this.renderComposedCanvas();
+    },
+
+    addBlockToCanvas(name) {
+        State.composedSteps.push({ id: Date.now()+Math.random(), action: name, params: {}, thought: 'Manually added step' });
+        this.renderComposedCanvas();
+    },
+
+    addMetaCaseToCanvas(id) {
+        const c = State.metaCases.find(x => x.id === id);
+        if(!c) return;
+        const steps = JSON.parse(c.steps_json);
+        State.composedSteps = [...State.composedSteps, ...steps.map(s => ({ ...s, id: Date.now()+Math.random() }))];
+        this.renderComposedCanvas();
+        UI.toast(`Imported ${steps.length} steps from ${c.name}`, 'success');
+    },
+
+    async editLogic(id) {
+        const c = State.testCases.find(x => x.id === id);
+        if(!c) return;
+        
+        State.editingCaseId = id;
+        const steps = JSON.parse(c.steps_json);
+        let activeTab = 'steps'; // 'steps' or 'code'
+        
+        const history = await (await Auth.fetch(`/cases/${id}/history`)).json();
+
+        const renderEditorUI = () => {
+            const container = document.getElementById('logic-editor-content');
+            if (activeTab === 'steps') {
+                container.innerHTML = `
+                    <div class="assembly-line" style="background:transparent; padding:0">
+                        ${steps.map((s, idx) => `
+                            <div class="assembly-step">
+                                <div class="step-num">${idx+1}</div>
+                                <div class="step-content">
+                                    <div class="step-header">
+                                        <span class="step-action-name">${s.action}</span>
+                                    </div>
+                                    <div class="step-params-grid">
+                                        ${Object.entries(s.params || {}).map(([k,v]) => `
+                                            <div class="param-input-row">
+                                                <label>${k}</label>
+                                                <input type="text" value="${v}" onchange="CaseArchive.updateEditorParam(${idx}, '${k}', this.value)">
+                                            </div>`).join('')}
+                                    </div>
+                                </div>
+                            </div>`).join('')}
+                    </div>`;
+            } else {
+                // Generate Pytest Code Preview
+                let code = `import pytest\nfrom playwright.sync_api import Page\n\n@pytest.mark.automation\ndef test_${c.id}():\n    # Goal: ${c.goal}\n    # Target: ${c.url}\n\n`;
+                steps.forEach(s => {
+                    code += `    # Step: ${s.action}\n`;
+                    if(s.action.includes('login')) code += `    page.goto("${c.url}")\n    page.fill('input[name="user"]', "${s.params.username}")\n    page.fill('input[name="pass"]', "${s.params.password}")\n    page.click('button[type="submit"]')\n`;
+                    else code += `    # Execute block: ${s.action}(${JSON.stringify(s.params)})\n    # self.registry.execute("${s.action}", driver, **params)\n`;
+                });
+                container.innerHTML = `<div class="code-preview-area">${code}</div>`;
+            }
+        };
+
+        const modalHtml = `
+            <div class="card large-editor">
+                <div class="editor-header">
+                    <div style="display:flex; align-items:center; gap:12px">
+                        <i data-lucide="code-2" style="color:var(--primary)"></i>
+                        <h2 style="margin:0">${c.name} <small style="font-size:12px; color:var(--text-muted)">(${id})</small></h2>
                     </div>
-                    <div style="flex:1; display:flex; overflow:hidden">
-                        <div style="width:300px; border-right:1px solid var(--border); padding:20px; overflow-y:auto">
-                            <h4 style="margin-top:0; color:var(--text-primary)">Metadata</h4>
-                            <div class="meta-item"><strong>Goal:</strong><p>${res.metadata.goal || 'N/A'}</p></div>
-                            <div class="meta-item"><strong>URL:</strong><p><a href="${res.metadata.url}" target="_blank" style="color:var(--primary)">${res.metadata.url || 'N/A'}</a></p></div>
-                            <div class="meta-item"><strong>Creator:</strong><p>${res.metadata.creator || 'N/A'}</p></div>
-                            <div class="meta-item"><strong>Group:</strong><p>${res.metadata.group_name || 'N/A'}</p></div>
-                            <div class="meta-item"><strong>Created:</strong><p>${new Date(res.metadata.created_at).toLocaleString()}</p></div>
+                    <button class="btn btn-icon-only" onclick="UI.closeModal()"><i data-lucide="x"></i></button>
+                </div>
+                <div class="editor-main">
+                    <div class="editor-sidebar">
+                        <div style="padding:16px; font-weight:800; font-size:11px; color:var(--text-muted); border-bottom:1px solid var(--border)">AUDIT HISTORY</div>
+                        <div style="flex:1; overflow-y:auto; padding:12px">
+                            ${history.map(h => `
+                                <div style="margin-bottom:12px; font-size:12px">
+                                    <div style="font-weight:700">${h.user} <span style="font-weight:400; color:var(--text-muted)">• ${new Date(h.at).toLocaleDateString()}</span></div>
+                                    <div style="color:var(--text-secondary)">${h.summary}</div>
+                                </div>
+                            `).join('') || '<p style="text-align:center; color:var(--text-muted); font-size:12px">No history.</p>'}
                         </div>
-                        <div style="flex:1; display:flex; flex-direction:column; background:#0d1117">
-                            <div style="padding:10px 20px; background:#161b22; border-bottom:1px solid #30363d; display:flex; justify-content:space-between; align-items:center">
-                                <span style="font-family:var(--font-mono); font-size:12px; color:#8b949e">Python Implementation</span>
-                                <button class="btn btn-outline btn-sm" onclick="navigator.clipboard.writeText(document.getElementById('case-code-block').textContent); UI.toast('Copied to clipboard', 'success')">Copy Code</button>
-                            </div>
-                            <pre id="case-code-block" style="flex:1; margin:0; padding:20px; overflow:auto; color:#c9d1d9; font-family:var(--font-mono); font-size:13px; line-height:1.5">${res.code}</pre>
+                    </div>
+                    <div class="editor-content">
+                        <div class="logic-tab-nav">
+                            <button class="logic-tab-btn active" id="tab-btn-steps" onclick="CaseArchive.toggleEditorTab('steps')">Logical Steps</button>
+                            <button class="logic-tab-btn" id="tab-btn-code" onclick="CaseArchive.toggleEditorTab('code')">Pytest Preview</button>
                         </div>
+                        <div id="logic-editor-content" style="height:calc(100% - 60px)"></div>
+                    </div>
+                </div>
+                <div class="editor-footer">
+                    <button class="btn btn-outline" onclick="UI.closeModal()">Cancel</button>
+                    <button class="btn btn-blue" onclick="CaseArchive.saveEditorChanges('${id}', '${JSON.stringify(steps).replace(/'/g, "\\'")}')">Save & Update</button>
+                </div>
+            </div>`;
+        
+        UI.modal(modalHtml);
+        
+        CaseArchive.toggleEditorTab = (tab) => {
+            activeTab = tab;
+            document.querySelectorAll('.logic-tab-btn').forEach(b => b.classList.toggle('active', b.id === `tab-btn-${tab}`));
+            renderEditorUI();
+        };
+        
+        CaseArchive.updateEditorParam = (idx, key, val) => { steps[idx].params[key] = val; };
+        
+        CaseArchive.saveEditorChanges = async (cid, sJson) => {
+            const payload = { steps_json: JSON.stringify(steps) };
+            const res = await Auth.fetch(`/cases/${cid}`, { method: 'PUT', body: JSON.stringify(payload) });
+            if(res.ok) { UI.toast('Changes saved and audited', 'success'); UI.closeModal(); CaseArchive.list(); CaseArchive.render(); }
+        };
+
+        renderEditorUI();
+        lucide.createIcons({ props: { query: '.large-editor' } });
+    },
+
+    async loadToCanvas(id) {
+        this.editLogic(id);
+    },
+
+    async viewHistory(id) {
+        const history = await (await Auth.fetch(`/cases/${id}/history`)).json();
+        const content = `
+            <div style="width:500px; max-height:600px; overflow-y:auto">
+                <h3 style="margin-bottom:20px">Audit History</h3>
+                ${history.length ? history.map(h => `
+                    <div style="padding:12px; border-bottom:1px solid var(--border)">
+                        <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:700">
+                            <span>${h.user}</span>
+                            <span style="color:var(--text-muted)">${new Date(h.at).toLocaleString()}</span>
+                        </div>
+                        <div style="margin-top:4px; font-size:13px; color:var(--text-secondary)">${h.summary}</div>
+                    </div>`).join('') : '<p style="text-align:center; padding:20px; color:var(--text-muted)">No history found.</p>'}
+            </div>`;
+        UI.modal(content);
+    },
+
+    async viewReports(id) {
+        const runs = await (await Auth.fetch(`/cases/${id}/runs`)).json();
+        const content = `
+            <div style="width:700px">
+                <h3 style="margin-bottom:20px">Execution Reports</h3>
+                <table class="library-table" style="font-size:13px">
+                    <thead><tr><th>Task ID</th><th>Time</th><th>Status</th><th>Report</th></tr></thead>
+                    <tbody>
+                        ${runs.map(r => `
+                            <tr>
+                                <td style="font-family:var(--font-mono)">${r.task_id}</td>
+                                <td>${new Date(r.created_at).toLocaleString()}</td>
+                                <td><span class="badge ${r.status==='completed'?'badge-green':(r.status==='failed'?'badge-red':'badge-orange')}">${r.status}</span></td>
+                                <td>
+                                    <div style="display:flex; gap:8px">
+                                        <button class="btn btn-outline btn-xs" onclick="UI.closeModal(); MissionLogic.reviewTask('${r.task_id}')">Open</button>
+                                        <a href="/reports/${r.task_id}/ui_verification_report.md" target="_blank" class="btn btn-outline btn-xs">Download</a>
+                                    </div>
+                                </td>
+                            </tr>`).join('')}
+                    </tbody>
+                </table>
+            </div>`;
+        UI.modal(content);
+    },
+
+    renderComposedCanvas() {
+        this.renderSkillsBar();
+        const canvas = document.getElementById('composed-canvas');
+        if (!canvas) return;
+        
+        if (State.composedSteps.length === 0) {
+            canvas.innerHTML = '<div class="empty-state"><i data-lucide="layout"></i><p>Select components or ask AI to build a flow.</p></div>';
+            lucide.createIcons({ props: { query: '#composed-canvas' } });
+            return;
+        }
+
+        canvas.innerHTML = State.composedSteps.map((s, idx) => `
+            <div class="assembly-step">
+                <div class="step-sidebar">
+                    <button onclick="window.CaseArchive.moveStep(${idx}, -1)" ${idx===0?'disabled':''}><i data-lucide="chevron-up"></i></button>
+                    <div class="step-num">${idx + 1}</div>
+                    <button onclick="window.CaseArchive.moveStep(${idx}, 1)" ${idx===State.composedSteps.length-1?'disabled':''}><i data-lucide="chevron-down"></i></button>
+                </div>
+                <div class="step-content">
+                    <div class="step-header">
+                        <span class="step-action-name">${s.action}</span>
+                    </div>
+                    <div class="step-params-grid">
+                        ${this.renderParamsUI(s)}
+                    </div>
+                    <div class="step-actions">
+                        <button class="step-delete" onclick="window.CaseArchive.removeStep(${s.id})" title="Remove"><i data-lucide="trash-2"></i></button>
+                    </div>
+                </div>
+            </div>`).join('');
+            
+        lucide.createIcons({ props: { query: '#composed-canvas' } });
+    },
+
+    renderParamsUI(step) {
+        // Fallback for blocks not in registry but have params (like auto-filled ones)
+        const block = (State.registry || []).find(b => b.name === step.action);
+        const params = (block && block.steps && block.steps.parameters) ? Object.keys(block.steps.parameters) : Object.keys(step.params || {});
+        
+        return params.map(p => {
+            return `
+                <div class="param-input-row">
+                    <label>${p}</label>
+                    <div class="input-with-source">
+                        <input type="text" value="${step.params[p] || ''}" 
+                               onchange="window.CaseArchive.updateParam(${step.id}, '${p}', this.value)">
+                        <select class="source-picker" onchange="window.CaseArchive.bindSource(${step.id}, '${p}', this.value)">
+                            <option value="">Static</option>
+                            <option value="config">Config</option>
+                            <option value="cred">Cred</option>
+                        </select>
                     </div>
                 </div>`;
-            document.body.appendChild(overlay);
-            lucide.createIcons({ props: { query: '.overlay' } });
-        } catch (e) { UI.toast('Failed to load details: ' + e.message, 'error'); }
+        }).join('');
     },
-    async runDirectly(tid) {
-        const s = State.scripts.find(x => x.task_id === tid);
-        if (!s) return;
 
-        UI.toast('Starting background execution...', 'info');
+    updateParam(id, key, val) { const s = State.composedSteps.find(x=>x.id===id); if(s) s.params[key]=val; },
+    bindSource(id, key, source) { UI.toast(`Binding ${key} to ${source}`, 'info'); },
+    removeStep(id) { State.composedSteps = State.composedSteps.filter(s=>s.id!==id); this.renderComposedCanvas(); },
+    moveStep(idx, dir) {
+        const target = idx + dir; if (target < 0 || target >= State.composedSteps.length) return;
+        const temp = State.composedSteps[idx]; State.composedSteps[idx] = State.composedSteps[target]; State.composedSteps[target] = temp;
+        this.renderComposedCanvas();
+    },
+    clearCanvas() { State.composedSteps = []; this.renderComposedCanvas(); },
+
+    async askAI() {
+        const input = document.getElementById('ai-architect-input');
+        const prompt = input.value.trim(); if (!prompt) return;
+        this.addChatMessage('user', prompt); input.value = '';
+        UI.toast('AI Architect analyzing...', 'info');
         try {
-            const res = await (await Auth.fetch(`/scripts/${tid}/run`, { method: 'POST' })).json();
-            if (res.status === 'dispatched') {
-                this.openTerminal(tid, res.run_id, s.goal);
-            }
-        } catch (e) { UI.toast('Failed to start: ' + e.message, 'error'); }
+            const res = await Auth.fetch('/test-cases/generate', { method: 'POST', body: JSON.stringify({ prompt }) });
+            const data = await res.json();
+            const newSteps = typeof data.steps_json === 'string' ? JSON.parse(data.steps_json) : data.steps_json;
+            State.composedSteps = newSteps.map(s => ({ ...s, id: Date.now() + Math.random() }));
+            this.addChatMessage('ai', 'Workflow assembled. Review the canvas above.');
+            this.renderComposedCanvas();
+        } catch (e) { this.addChatMessage('ai', 'Error generating flow.'); }
     },
-    openTerminal(scriptId, runId, goal) {
-        const overlay = document.createElement('div');
-        overlay.className = 'overlay';
-        overlay.innerHTML = `
-            <div class="card" style="width:800px; height:600px; display:flex; flex-direction:column; background:#0d1117; color:#c9d1d9; border:1px solid #30363d">
-                <div style="padding:16px; border-bottom:1px solid #30363d; display:flex; justify-content:space-between; align-items:center">
-                    <div style="display:flex; align-items:center; gap:10px">
-                        <i data-lucide="terminal" style="color:var(--primary)"></i>
-                        <strong style="font-size:14px">Live Execution: ${goal} (Run #${runId})</strong>
-                    </div>
-                    <button class="btn btn-icon-only" style="background:transparent; border:none; color:#8b949e" onclick="this.closest('.overlay').remove()"><i data-lucide="x"></i></button>
-                </div>
-                <div id="direct-run-log" style="flex:1; overflow-y:auto; padding:20px; font-family:var(--font-mono); font-size:12px; line-height:1.6; white-space:pre-wrap; background:#010409">
-                    Initializing secure connection...
-                </div>
-                <div style="padding:12px; border-top:1px solid #30363d; text-align:right">
-                    <button class="btn btn-outline btn-sm" onclick="this.closest('.overlay').remove()">Close Window</button>
-                </div>
-            </div>`;
-        document.body.appendChild(overlay);
-        lucide.createIcons({ props: { query: '.overlay' } });
 
-        const log = document.getElementById('direct-run-log');
-        const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(`${protocol}//${location.host}/ws/scripts/runs/${runId}/stream`);
-        
-        ws.onopen = () => log.innerHTML = '--- STREAM CONNECTED ---\n';
-        ws.onmessage = (e) => {
-            log.innerHTML += e.data;
-            log.scrollTop = log.scrollHeight;
-        };
-        ws.onclose = () => log.innerHTML += `\n--- SESSION FINISHED ---`;
+    addChatMessage(role, text) {
+        const hist = document.getElementById('ai-chat-history'); if(!hist) return;
+        const div = document.createElement('div'); div.className = `chat-bubble ${role}`; div.innerText = text;
+        hist.appendChild(div); hist.scrollTop = hist.scrollHeight;
     },
-    async viewHistory(scriptId) {
-        const res = await (await Auth.fetch(`/scripts/${scriptId}/runs`)).json();
-        
-        const overlay = document.createElement('div');
-        overlay.className = 'overlay';
-        overlay.innerHTML = `
-            <div class="card" style="width:900px; max-height:80vh; display:flex; flex-direction:column">
-                <div style="padding:20px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between">
-                    <h3>Execution History: ${scriptId}</h3>
-                    <button class="btn btn-icon-only" onclick="this.closest('.overlay').remove()"><i data-lucide="x"></i></button>
-                </div>
-                <div style="flex:1; overflow-y:auto; padding:20px">
-                    <table style="width:100%">
-                        <thead><tr><th>Run ID</th><th>Status</th><th>Started</th><th>By</th><th>Logs</th></tr></thead>
-                        <tbody>
-                            ${res.map(r => `
-                                <tr>
-                                    <td>#${r.id}</td>
-                                    <td><span class="badge ${r.status==='completed'?'badge-green':(r.status==='failed'?'badge-red':'badge-orange')}">${r.status.toUpperCase()}</span></td>
-                                    <td>${new Date(r.created_at).toLocaleString()}</td>
-                                    <td>${r.user}</td>
-                                    <td><button class="btn btn-outline btn-sm" onclick="CaseArchive.showLogs(${r.id})">View Logs</button></td>
-                                </tr>`).join('') || '<tr><td colspan="5" style="text-align:center; padding:20px">No history found.</td></tr>'}
-                        </tbody>
-                    </table>
-                </div>
-            </div>`;
-        document.body.appendChild(overlay);
-        lucide.createIcons({ props: { query: '.overlay' } });
+
+    async loadFilterOptions() {
+        const projects = await (await Auth.fetch('/projects')).json();
+        const pSel = document.getElementById('filter-project');
+        if (pSel) {
+            pSel.innerHTML = '<option value="">All Projects</option>' + projects.map(p => `<option value="${p.name}" ${this.filters.project===p.name?'selected':''}>${p.name}</option>`).join('');
+        }
     },
-    async showLogs(runId) {
-        const res = await (await Auth.fetch(`/scripts/runs/${runId}`)).json();
-        const overlay = document.createElement('div');
-        overlay.className = 'overlay';
-        overlay.innerHTML = `
-            <div class="card" style="width:800px; height:600px; display:flex; flex-direction:column; background:#0d1117; color:#c9d1d9">
-                <div style="padding:16px; border-bottom:1px solid #30363d; display:flex; justify-content:space-between">
-                    <strong>Run #${runId} Logs</strong>
-                    <button class="btn btn-icon-only" style="color:white" onclick="this.closest('.overlay').remove()"><i data-lucide="x"></i></button>
-                </div>
-                <pre style="flex:1; overflow-y:auto; padding:20px; font-size:12px; margin:0; white-space:pre-wrap; background:#010409">${res.logs || 'No logs recorded.'}</pre>
-            </div>`;
-        document.body.appendChild(overlay);
-        lucide.createIcons({ props: { query: '.overlay' } });
-    },
-    async replay(tid) {
-        const s = State.scripts.find(x => x.task_id === tid);
-        if (!s) { UI.toast('Case data not found', 'error'); return; }
-        
-        UI.confirm(`Re-run this archived mission?`, async () => {
-            try {
-                // 1. Create new task
-                const res = await (await Auth.fetch('/tasks', { 
-                    method: 'POST', 
-                    body: JSON.stringify({
-                        url: s.url,
-                        goal: s.goal,
-                        group_id: s.group_id || 1,
-                        generation_mode: 'precise'
-                    }) 
-                })).json();
-                
-                if (res.status === 'planning_dispatched') {
-                    // 2. Execute with archived plan
-                    await Auth.fetch(`/tasks/${res.task_id}/execute`, { 
-                        method: 'POST', 
-                        body: JSON.stringify(s.plan) 
-                    });
-                    
-                    UI.toast('Re-run started', 'success');
-                    document.querySelector('.side-btn[data-tab="tab-task"]').click();
-                    MissionLogic.openTask(res.task_id);
-                }
-            } catch (e) {
-                UI.toast('Failed to re-run: ' + e.message, 'error');
+    setFilter(k, v) { this.filters[k] = v; this.page = 1; this.render(); },
+    nextPage() { this.page++; this.render(); },
+    prevPage() { if (this.page > 1) { this.page--; this.render(); } },
+
+    async saveCanvas() {
+        const projects = await (await Auth.fetch('/projects')).json();
+        const isEditing = !!State.editingCaseId;
+        const currentCase = isEditing ? State.testCases.find(x => x.id === State.editingCaseId) : null;
+
+        UI.prompt(isEditing ? 'Update Test Case' : 'Save to Library', [
+            { id: 'name', label: 'Case Name', type: 'text', value: currentCase ? currentCase.name : '', placeholder: 'e.g. FIC Batch User Flow' },
+            { id: 'url', label: 'Default Target URL', type: 'text', value: currentCase ? currentCase.url : 'http://10.160.13.190' },
+            { id: 'project', label: 'Project', type: 'select', options: projects.map(p=>({value:p.id, label:p.name})) },
+            { id: 'uiux', label: 'Agentic Skills', type: 'checkbox', checked: true, description: 'Enable AI UI/UX Verification' }
+        ], async (vals) => {
+            const payload = {
+                name: vals.name,
+                url: vals.url,
+                group_id: parseInt(vals.project),
+                enable_uiux: vals.uiux,
+                steps_json: JSON.stringify(State.composedSteps)
+            };
+            
+            const method = isEditing ? 'PUT' : 'POST';
+            const endpoint = isEditing ? `/cases/${State.editingCaseId}` : '/test-cases';
+            
+            const res = await Auth.fetch(endpoint, { method, body: JSON.stringify(payload) });
+            if (res.ok) { 
+                UI.toast(isEditing ? 'Updated successfully!' : 'Test Case saved!', 'success'); 
+                State.editingCaseId = null;
+                this.list(); this.switchView('missions'); 
             }
         });
-    }
-};
+    },
 
+    editTags(id) {
+        const c = State.testCases.find(x => x.id === id);
+        if (!c) return;
+        CaseArchive.workingTags = [...(c.tags || [])];
+        const renderModalTags = () => {
+            const container = document.getElementById('modal-tag-list');
+            if (!container) return;
+            container.innerHTML = CaseArchive.workingTags.map((t, idx) => `
+                <span class="tag-badge edit-mode">${t}<i data-lucide="x" onclick="CaseArchive.removeTagFromModal(${idx})"></i></span>
+            `).join('') || '<span style="font-size:12px; color:var(--text-muted)">No tags.</span>';
+            lucide.createIcons({ props: { query: '#modal-tag-list' } });
+        };
+        CaseArchive.removeTagFromModal = (idx) => { CaseArchive.workingTags.splice(idx,1); renderModalTags(); };
+        CaseArchive.addTagFromModal = () => {
+            const input = document.getElementById('new-tag-input');
+            const v = input.value.trim();
+            if (v) {
+                CaseArchive.workingTags.push(v);
+                input.value = '';
+                renderModalTags();
+            }
+        };
+        const content = `
+            <div style="width:400px">
+                <h3>Manage Tags: ${c.name}</h3>
+                <div id="modal-tag-list" style="display:flex; flex-wrap:wrap; gap:8px; margin:16px 0; padding:12px; background:var(--background); border-radius:8px; border:1px solid var(--border)"></div>
+                <div class="form-group">
+                    <label>Add Tag</label>
+                    <div style="display:flex; gap:8px">
+                        <input type="text" id="new-tag-input" style="flex:1" onkeydown="if(event.key==='Enter') CaseArchive.addTagFromModal()">
+                        <button class="btn btn-blue btn-sm" onclick="CaseArchive.addTagFromModal()">Add</button>
+                    </div>
+                </div>
+                <div style="margin-top:24px; display:flex; gap:12px">
+                    <button class="btn btn-outline" style="flex:1" onclick="UI.closeModal()">Cancel</button>
+                    <button class="btn btn-blue" style="flex:1" onclick="CaseArchive.saveTags('${id}', CaseArchive.workingTags)">Save</button>
+                </div>
+            </div>`;
+        UI.modal(content); renderModalTags();
+        CaseArchive.saveTags = async (cid, tags) => {
+            const res = await Auth.fetch(`/cases/${cid}/tags`, { method:'PUT', body:JSON.stringify(tags) });
+            if(res.ok){ UI.toast('Tags updated','success'); UI.closeModal(); this.list(); this.render(); }
+        };
+    },
+
+    async toggleStatus(id) {
+        const res = await Auth.fetch(`/cases/${id}/toggle-status`, { method: 'PATCH' });
+        if (res.ok) { UI.toast('Status updated', 'success'); this.list(); this.render(); }
+    },
+
+    async deleteCase(id) {
+        UI.confirm('Are you sure you want to delete this test case permanently?', async () => {
+            const res = await Auth.fetch(`/cases/${id}`, { method: 'DELETE' });
+            if (res.ok) { UI.toast('Test case deleted', 'success'); this.list(); this.render(); }
+        });
+    },
+
+    async run(id) {
+        UI.toast('Starting execution...', 'info');
+        const res = await Auth.fetch(`/tasks/execute-case/${id}`, { method: 'POST' });
+        const data = await res.json();
+        if (data.task_id) {
+            State.taskId = data.task_id; State.stage = 3; MissionView.render(); MissionLogic.connectWebSocket(data.task_id);
+        }
+    },
+    async export(id) { UI.toast('Generating Playwright script...', 'info'); }
+};
 const CredentialsVault = {
     async load() {
         const c = document.getElementById('tab-credentials');
@@ -1705,6 +1929,118 @@ const ToolManagement = {
     }
 };
 
+const ConfigMap = {
+    async load() {
+        const c = document.getElementById('tab-knowledge');
+        c.innerHTML = `
+            <div class="table-header-row">
+                <div class="header-title-box"><i data-lucide="file-code"></i><h2>Resource ConfigMap</h2></div>
+                <button class="btn btn-blue btn-header" onclick="ConfigMap.uploadPrompt()" style="margin-left:auto">
+                    <i data-lucide="upload"></i> Upload Config
+                </button>
+            </div>
+            <div class="card" style="padding:0; overflow:hidden">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Label Name</th>
+                            <th>Filename</th>
+                            <th>Group</th>
+                            <th>Created</th>
+                            <th style="width:100px">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="config-table-body"></tbody>
+                </table>
+            </div>`;
+        await this.render();
+        lucide.createIcons({ props: { query: '#tab-knowledge' } });
+    },
+    async render() {
+        const tbody = document.getElementById('config-table-body');
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px"><div class="spinner" style="margin:0 auto"></div></td></tr>';
+        const res = await Auth.fetch('/config-maps');
+        const maps = await res.json();
+        
+        if (maps.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:40px; color:var(--text-muted)">No configuration files found.</td></tr>';
+            return;
+        }
+        
+        tbody.innerHTML = maps.map(m => `
+            <tr>
+                <td><strong>${m.name}</strong></td>
+                <td><code style="background:var(--background); padding:2px 6px; border-radius:4px">${m.filename}</code></td>
+                <td><span class="badge badge-blue">${m.group_name}</span></td>
+                <td>${new Date(m.created_at).toLocaleString()}</td>
+                <td>
+                    <button class="btn btn-red-outline btn-icon-only" onclick="ConfigMap.delete(${m.id})">
+                        <i data-lucide="trash-2"></i>
+                    </button>
+                </td>
+            </tr>`).join('');
+        lucide.createIcons({ props: { query: '#config-table-body' } });
+    },
+    async uploadPrompt() {
+        const allGroups = await (await Auth.fetch('/groups/list')).json();
+        const profile = await (await Auth.fetch('/user/profile')).json();
+        const myGroups = State.role === 'admin' ? allGroups : profile.groups;
+
+        const content = `
+            <div style="width:450px">
+                <h3 style="margin-bottom:20px">Upload Configuration</h3>
+                <div class="form-group">
+                    <label>Label Name</label>
+                    <input type="text" id="config-name" placeholder="e.g. FGT Production YAML" style="width:100%">
+                </div>
+                <div class="form-group">
+                    <label>Target Group</label>
+                    <select id="config-group" style="width:100%">
+                        ${myGroups.map(g => `<option value="${g.id}">${g.name}</option>`).join('')}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>File (YAML/JSON/txt...)</label>
+                    <input type="file" id="config-file" style="width:100%">
+                </div>
+                <div style="margin-top:32px; display:flex; gap:12px">
+                    <button class="btn btn-outline" style="flex:1" onclick="UI.closeModal()">Cancel</button>
+                    <button class="btn btn-blue" style="flex:1" onclick="ConfigMap.doUpload()">Upload</button>
+                </div>
+            </div>`;
+        UI.modal(content);
+    },
+    async doUpload() {
+        const name = document.getElementById('config-name').value;
+        const groupId = document.getElementById('config-group').value;
+        const fileInput = document.getElementById('config-file');
+        if (!name || !fileInput.files[0]) return UI.toast('Missing required fields', 'warning');
+
+        const formData = new FormData();
+        formData.append('name', name);
+        formData.append('group_id', groupId);
+        formData.append('file', fileInput.files[0]);
+
+        const res = await Auth.fetch('/config-maps', {
+            method: 'POST',
+            body: formData,
+            headers: {} // Let browser set form-data boundary
+        });
+
+        if (res.ok) {
+            UI.toast('Configuration uploaded', 'success');
+            UI.closeModal();
+            this.load();
+        }
+    },
+    async delete(id) {
+        UI.confirm('Delete this configuration?', async () => {
+            const res = await Auth.fetch(`/config-maps/${id}`, { method: 'DELETE' });
+            if (res.ok) { UI.toast('Deleted', 'success'); this.render(); }
+        });
+    }
+};
+
 const CommunityCenter = {
     async load() {
         const c = document.getElementById('tab-community');
@@ -1986,3 +2322,27 @@ const CommunityCenter = {
 window.CommunityCenter = CommunityCenter;
 window.ToolManagement = ToolManagement;
 
+
+// Initialize Navigation on Load
+document.addEventListener('DOMContentLoaded', () => {
+    // 1. Expand only the group containing the active tab
+    const activeBtn = document.querySelector('.side-btn.active');
+    if (activeBtn) {
+        const parentGroup = activeBtn.closest('.nav-group');
+        if (parentGroup) parentGroup.classList.add('expanded');
+    }
+
+    // 2. Initial load for the default active tab
+    if (activeBtn) {
+        const t = activeBtn.dataset.tab;
+        // Hide all tabs first
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        
+        // Show the target tab
+        const target = (t === 'tab-task') ? document.getElementById('mission-viewport') : document.getElementById(t);
+        if (target) target.classList.add('active');
+
+        if (t === 'tab-task') Generator.load();
+        else if (t === 'tab-cases') CaseArchive.load();
+    }
+});

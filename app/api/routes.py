@@ -17,11 +17,10 @@ from sqlalchemy import or_
 from app.engine.agent import StreamingSupervisor
 from app.engine.agent.planner import Planner
 from app.engine.worker import execute_automation_task
-from app.engine.library import sync_library
 from app.engine.docker_executor import DockerManager
-from app.core.config import SCRIPTS_DIR, LIB_DIR, KNOWLEDGE_DIR, REPORTS_DIR, SECRET_KEY, ALGORITHM, redis_client
+from app.core.config import SCRIPTS_DIR, KNOWLEDGE_DIR, REPORTS_DIR, SECRET_KEY, ALGORITHM, redis_client
 from app.core.auth import verify_password, get_password_hash, create_access_token, get_user
-from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun
+from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun, MetaTestCase, ComposedTestCase, ConfigMap, TestCaseHistory
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token", auto_error=False)
@@ -218,6 +217,14 @@ async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int
     
     return {"status": "planning_dispatched", "task_id": task_id}
 
+@router.get("/projects")
+async def list_projects(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    if current_user.role == "admin":
+        groups = db.query(Group).all()
+    else:
+        groups = current_user.groups
+    return [{"id": g.id, "name": g.name} for g in groups]
+
 @router.get("/tasks")
 async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     if current_user.role == "admin":
@@ -231,7 +238,18 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
                 (Task.is_public == True) & (Task.group_id.in_(group_ids))
             )
         ).all()
-    return [{"id": t.id, "goal": t.goal, "status": t.status, "creator": t.creator.username, "group": t.group.name, "is_mine": t.creator_id == current_user.id, "created_at": t.created_at.isoformat(), "started_at": t.started_at.isoformat() if t.started_at else None, "finished_at": t.finished_at.isoformat() if t.finished_at else None, "is_public": t.is_public} for t in tasks]
+    return [{
+        "id": t.id, 
+        "goal": t.goal, 
+        "status": t.status, 
+        "creator": t.creator.username if t.creator else "System", 
+        "group": t.group.name if t.group else "Global", 
+        "is_mine": t.creator_id == current_user.id, 
+        "created_at": t.created_at.isoformat(), 
+        "started_at": t.started_at.isoformat() if t.started_at else None, 
+        "finished_at": t.finished_at.isoformat() if t.finished_at else None, 
+        "is_public": t.is_public
+    } for t in tasks]
 
 @router.get("/tasks/{task_id}")
 async def get_task_detail(task_id: str, db: Session = Depends(get_db)):
@@ -308,8 +326,112 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
             "step_num": step_num,
             "timestamp": datetime.fromtimestamp(img_path.stat().st_mtime).strftime("%H:%M:%S")
         })
+
+    uiux_report = None
+    uiux_path = task_dir / "ui_verification_report.json"
+    if uiux_path.exists():
+        try:
+            uiux_report = json.loads(uiux_path.read_text(encoding="utf-8"))
+        except: pass
     
-    return {"history": history}
+    return {"history": history, "uiux": uiux_report}
+
+@router.get("/lego/registry")
+async def list_legos(db: Session = Depends(get_db)):
+    legos = db.query(MetaTestCase).all()
+    results = []
+    for l in legos:
+        try:
+            steps = json.loads(l.steps_json) if l.steps_json and l.steps_json.strip() else {}
+        except:
+            steps = {}
+        results.append({
+            "id": l.id,
+            "name": l.name,
+            "type": l.type,
+            "tags": l.tags.split(",") if l.tags else [],
+            "steps": steps
+        })
+    return results
+
+@router.get("/cases")
+async def list_cases(db: Session = Depends(get_db), current_user: User = Depends(get_current_user), meta_only: bool = False):
+    group_ids = [g.id for g in current_user.groups]
+    query = db.query(ComposedTestCase)
+    if current_user.role != "admin":
+        query = query.filter(ComposedTestCase.group_id.in_(group_ids))
+    if meta_only:
+        query = query.filter(ComposedTestCase.tags.contains("meta"))
+    cases = query.all()
+    return [{
+        "id": c.id, "name": c.name, "url": c.url, "goal": c.goal,
+        "tags": c.tags.split(",") if c.tags else [],
+        "enable_uiux": c.enable_uiux, "is_disabled": c.is_disabled, "language": c.language,
+        "steps_json": c.steps_json,
+        "creator": c.creator.username if c.creator else "System",
+        "group_name": c.group.name if c.group else "Global",
+        "created_at": c.created_at.isoformat()
+    } for c in cases]
+
+@router.put("/cases/{case_id}")
+async def update_case(case_id: str, data: dict = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
+    if not case: raise HTTPException(status_code=404)
+    summary = []
+    if data.get("name") and data["name"] != case.name: summary.append(f"Name changed to {data['name']}")
+    if data.get("steps_json") and data["steps_json"] != case.steps_json: summary.append("Logic steps updated")
+    for k, v in data.items():
+        if hasattr(case, k):
+            if k == "tags" and isinstance(v, list): v = ",".join(v)
+            setattr(case, k, v)
+    if summary:
+        db.add(TestCaseHistory(case_id=case_id, user_id=current_user.id, change_summary="; ".join(summary)))
+    db.commit()
+    return {"status": "success"}
+
+@router.patch("/cases/{case_id}/toggle-status")
+async def toggle_case_status(case_id: str, db: Session = Depends(get_db)):
+    case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
+    if not case: raise HTTPException(status_code=404)
+    case.is_disabled = not case.is_disabled
+    db.commit()
+    return {"status": "success", "is_disabled": case.is_disabled}
+
+@router.delete("/cases/{case_id}")
+async def delete_case(case_id: str, db: Session = Depends(get_db)):
+    case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
+    if not case: raise HTTPException(status_code=404)
+    db.delete(case)
+    db.commit()
+    return {"status": "success"}
+
+@router.get("/cases/{case_id}/history")
+async def get_case_history(case_id: str, db: Session = Depends(get_db)):
+    history = db.query(TestCaseHistory).filter(TestCaseHistory.case_id == case_id).order_by(TestCaseHistory.created_at.desc()).all()
+    return [{"user": h.user.username, "summary": h.change_summary, "at": h.created_at.isoformat()} for h in history]
+
+@router.get("/cases/{case_id}/runs")
+async def get_case_runs(case_id: str, db: Session = Depends(get_db)):
+    case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
+    tasks = db.query(Task).filter(Task.plan == case.steps_json).order_by(Task.created_at.desc()).limit(20).all()
+    return [{"task_id": t.id, "status": t.status, "created_at": t.created_at.isoformat()} for t in tasks]
+
+@router.post("/test-cases")
+async def create_composed_case(name: str = Body(...), url: str = Body(...), group_id: int = Body(...), goal: str = Body("Craft Space Composition"), enable_uiux: bool = Body(True), language: str = Body("English"), steps_json: str = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    case_id = f"case_{uuid.uuid4().hex[:8]}"
+    new_case = ComposedTestCase(id=case_id, name=name, url=url, goal=goal, group_id=group_id, enable_uiux=enable_uiux, language=language, steps_json=steps_json, creator_id=current_user.id)
+    db.add(new_case); db.commit()
+    return {"status": "success", "id": case_id}
+
+@router.post("/tasks/execute-case/{case_id}")
+async def execute_case(case_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
+    if not case: raise HTTPException(status_code=404)
+    task_id = f"task_{uuid.uuid4().hex[:8]}"
+    new_task = Task(id=task_id, url=case.url, goal=case.goal, status="pending", plan=case.steps_json, enable_uiux=case.enable_uiux, language=case.language, creator_id=current_user.id, group_id=case.group_id)
+    db.add(new_task); db.commit()
+    execute_automation_task.delay(task_id)
+    return {"status": "success", "task_id": task_id}
 
 @router.delete("/scripts/{script_id}")
 async def delete_script(script_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):

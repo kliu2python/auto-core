@@ -57,7 +57,10 @@ class Task(Base):
     goal = Column(Text)
     status = Column(String, default="pending") # pending, planning, running, completed, failed
     plan = Column(Text, nullable=True) # JSON string of steps
+    video_url = Column(String, nullable=True)
     is_public = Column(Boolean, default=False)
+    enable_uiux = Column(Boolean, default=True)
+    language = Column(String, default="English")
     generation_mode = Column(String, default="fuzzy") # fuzzy or precise
     created_at = Column(DateTime, default=datetime.utcnow)
     started_at = Column(DateTime, nullable=True)
@@ -120,6 +123,60 @@ class ScriptRun(Base):
     finished_at = Column(DateTime, nullable=True)
     user_id = Column(Integer, ForeignKey("users.id"))
     user = relationship("User")
+
+class MetaTestCase(Base):
+    __tablename__ = "meta_test_cases"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, index=True)
+    type = Column(String) # e.g., "login", "navigation", "action"
+    tags = Column(String) # comma-separated
+    prereq = Column(String, nullable=True)
+    group_id = Column(Integer, ForeignKey("groups.id"))
+    steps_json = Column(Text) # The core logic of this lego block
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    group = relationship("Group")
+
+class ComposedTestCase(Base):
+    __tablename__ = "composed_test_cases"
+    id = Column(String, primary_key=True) # case_xxxx
+    name = Column(String, index=True)
+    url = Column(String)
+    goal = Column(Text)
+    tags = Column(String, nullable=True)
+    enable_uiux = Column(Boolean, default=True)
+    is_disabled = Column(Boolean, default=False)
+    language = Column(String, default="English")
+    steps_json = Column(Text) # Ordered list of lego block references and overrides
+    creator_id = Column(Integer, ForeignKey("users.id"))
+    group_id = Column(Integer, ForeignKey("groups.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    creator = relationship("User")
+    group = relationship("Group")
+    history = relationship("TestCaseHistory", back_populates="case", cascade="all, delete-orphan")
+
+class TestCaseHistory(Base):
+    __tablename__ = "test_case_history"
+    id = Column(Integer, primary_key=True)
+    case_id = Column(String, ForeignKey("composed_test_cases.id"))
+    user_id = Column(Integer, ForeignKey("users.id"))
+    change_summary = Column(Text) # e.g. "Updated goal and added 2 steps"
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    case = relationship("ComposedTestCase", back_populates="history")
+    user = relationship("User")
+class ConfigMap(Base):
+    __tablename__ = "config_maps"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, index=True)
+    filename = Column(String)
+    content_type = Column(String)
+    data = Column(LargeBinary) # Store file content directly
+    group_id = Column(Integer, ForeignKey("groups.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    group = relationship("Group")
 
 def init_db():
     Base.metadata.create_all(bind=engine)

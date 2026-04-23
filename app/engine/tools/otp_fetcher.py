@@ -1,17 +1,20 @@
 import imaplib
 import email
 import re
-import time
+import asyncio
 import logging
 from datetime import datetime, timedelta
 
 logger = logging.getLogger("OTPFetcher")
 
-def fetch_otp_from_email(email_user, email_pass, imap_server=None):
+async def fetch_otp_from_email(email_user, email_pass, imap_server=None):
     """
     Connects to an email account via IMAP and attempts to find a recent OTP code.
-    Automatically detects server if not provided.
+    Wrapped in asyncio.to_thread to prevent blocking the event loop.
     """
+    return await asyncio.to_thread(_sync_fetch_otp, email_user, email_pass, imap_server)
+
+def _sync_fetch_otp(email_user, email_pass, imap_server=None):
     if not imap_server:
         if "@gmail.com" in email_user.lower():
             imap_server = "imap.gmail.com"
@@ -26,12 +29,11 @@ def fetch_otp_from_email(email_user, email_pass, imap_server=None):
         mail.login(email_user, email_pass)
         mail.select("inbox")
 
-        # 2. Search for recent unread emails (last 5 minutes)
+        # 2. Search for recent unread emails (last 24 hours)
         date = (datetime.now() - timedelta(days=1)).strftime("%d-%b-%Y")
         _, data = mail.search(None, f'(SINCE "{date}")')
         
         mail_ids = data[0].split()
-        print(f"Found {len(mail_ids)} emails since {date}")
         if not mail_ids:
             return None
 
@@ -52,7 +54,6 @@ def fetch_otp_from_email(email_user, email_pass, imap_server=None):
                         body = msg.get_payload(decode=True).decode()
 
                     # 4. Extract OTP (looks for 6-digit codes)
-                    # Common patterns: "is 123456", "code: 123456", "Verification Code: 123456"
                     otp_pattern = re.compile(r'\b(\d{6})\b')
                     match = otp_pattern.search(body) or otp_pattern.search(subject)
                     
@@ -67,10 +68,3 @@ def fetch_otp_from_email(email_user, email_pass, imap_server=None):
     except Exception as e:
         logger.error(f"Failed to fetch OTP: {str(e)}")
         return None
-
-if __name__ == "__main__":
-    # Test logic
-    import sys
-    if len(sys.argv) > 2:
-        print(f"Testing OTP fetch for {sys.argv[1]}...")
-        print(fetch_otp_from_email(sys.argv[1], sys.argv[2]))

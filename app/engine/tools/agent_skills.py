@@ -59,8 +59,48 @@ def get_react_best_practices() -> str:
     5. **State Management**: Lift state only as high as necessary.
     """
 
+from pathlib import Path
+from sqlalchemy.orm import Session
+from sqlalchemy import or_
+from app.core.database import SessionLocal, MetaTestCase
+
+@tool
+def search_registered_test_cases(query: Optional[str] = None, tags: Optional[str] = None) -> str:
+    """
+    Searches for registered test cases (Lego blocks) in the database.
+    Use this to find existing automation steps instead of reading all files.
+    :param query: Optional keyword search for the name or description.
+    :param tags: Optional comma-separated tags to filter by (e.g. 'api,smoke').
+    """
+    db = SessionLocal()
+    try:
+        q = db.query(MetaTestCase)
+        if query:
+            q = q.filter(or_(
+                MetaTestCase.name.ilike(f"%{query}%"),
+                MetaTestCase.steps_json.ilike(f"%{query}%")
+            ))
+        if tags:
+            for tag in tags.split(","):
+                q = q.filter(MetaTestCase.tags.ilike(f"%{tag.strip()}%"))
+        
+        results = q.limit(10).all()
+        if not results:
+            return "No matching test cases found in the registry."
+        
+        out = []
+        for r in results:
+            out.append(f"### {r.name} (ID: {r.id})\n- Tags: {r.tags}\n- Type: {r.type}\n- Steps/Code:\n```python\n{r.steps_json}\n```")
+        
+        return "\n\n".join(out)
+    except Exception as e:
+        return f"Error searching registry: {str(e)}"
+    finally:
+        db.close()
+
 AGENT_SKILLS_TOOLS = [
     vercel_deploy,
     get_web_design_guidelines,
-    get_react_best_practices
+    get_react_best_practices,
+    search_registered_test_cases
 ]

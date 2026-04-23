@@ -5,10 +5,6 @@ import logging
 from PIL import Image
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
-from app.core.config import LIB_DIR
-
-# Ensure the library path matches our project's material_library
-LIBRARY_PATH = LIB_DIR
 
 logger = logging.getLogger("BrowserTools")
 
@@ -24,11 +20,6 @@ class BrowserActionSchema(BaseModel):
 class BrowserTypeSchema(BaseModel):
     selector: str = Field(description="The element reference (e.g., '@e1') or CSS selector")
     text: str = Field(description="The text to type or fill")
-    session_id: str = Field(description="The session ID to use for isolation")
-
-class CaptureSchema(BaseModel):
-    ref: str = Field(description="The reference ID of the element from snapshot, e.g., '@e1'")
-    element_name: str = Field(description="Descriptive name for the saved material, e.g., 'login_button'")
     session_id: str = Field(description="The session ID to use for isolation")
 
 def run_cli(cmd: str) -> str:
@@ -79,47 +70,6 @@ def browser_screenshot(session_id: str, path: str) -> str:
     """Captures a screenshot for a specific session."""
     return run_cli(f'agent-browser --session {session_id} screenshot "{path}"')
 
-@tool("capture_ui_material", args_schema=CaptureSchema)
-def capture_ui_material(ref: str, element_name: str, session_id: str) -> str:
-    """
-    Locates a web element via @ref, captures its exact location, 
-    crops it from a screenshot, and saves it to the Material Library for a specific session.
-    """
-    try:
-        # 1. Get exact Bounding Box
-        box_output = run_cli(f'agent-browser --session {session_id} get box {ref} --json')
-        box_data = json.loads(box_output)
-        if not box_data.get("success"):
-            return f"Error: Could not retrieve coordinates for {ref}."
-        
-        coords = box_data["data"]
-        
-        # 2. Capture Screenshot
-        temp_path = os.path.join(LIBRARY_PATH, f"last_capture_{session_id}.png")
-        run_cli(f'agent-browser --session {session_id} screenshot "{temp_path}"')
-
-        # 3. Crop and Save
-        with Image.open(temp_path) as img:
-            left, top = int(coords['x']), int(coords['y'])
-            right, bottom = left + int(coords['width']), top + int(coords['height'])
-            crop = img.crop((left, top, right, bottom))
-            
-            final_path = LIBRARY_PATH / f"{element_name}.png"
-            crop.save(final_path)
-            
-            # Save metadata so sync_library knows about it
-            meta_path = final_path.with_suffix(".json")
-            meta_path.write_text(json.dumps({
-                "name": element_name,
-                "ref": ref,
-                "coords": coords,
-                "original_rel_path": f"captured/{element_name}.png"
-            }))
-
-        return f"Material '{element_name}' captured and saved successfully at {final_path}."
-    except Exception as e:
-        return f"Capture failed: {str(e)}"
-
 # Unified tools list for the agent
 BROWSER_TOOLS = [
     browser_open,
@@ -128,6 +78,5 @@ BROWSER_TOOLS = [
     browser_type,
     browser_fill,
     browser_press,
-    capture_ui_material,
     browser_screenshot
 ]

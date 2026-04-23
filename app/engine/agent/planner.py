@@ -1,3 +1,4 @@
+from typing import Optional, List
 from langgraph.graph import StateGraph, END
 from app.models.schemas import StrategicPlan
 from app.core.config import client, load_prompt
@@ -5,8 +6,26 @@ from .base import AgentState
 
 class Planner:
     @staticmethod
-    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy") -> StrategicPlan:
+    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", credentials: Optional[dict] = None) -> StrategicPlan:
         relevant_snippets = ""
+        lego_registry = ""
+        credentials_info = "None provided."
+        
+        if credentials:
+            credentials_info = f"Username: {credentials.get('u')}. (Password is available but hidden in logs for security)."
+
+        # Fetch Lego blocks for context
+        from app.core.database import SessionLocal, MetaTestCase
+        db = SessionLocal()
+        try:
+            legos = db.query(MetaTestCase).all()
+            lego_list = [f"ID: {l.id} | Name: {l.name} | Tags: {l.tags}" for l in legos]
+            lego_registry = "\n".join(lego_list) if lego_list else "No registered blocks available."
+        except:
+            lego_registry = "Could not fetch registry."
+        finally:
+            db.close()
+
         if generation_mode == "precise":
             try:
                 from app.engine.rag_engine import RAGEngine
@@ -24,7 +43,9 @@ class Planner:
             .replace("{goal}", goal)\
             .replace("{step_count}", str(step_count or "5"))\
             .replace("{knowledge_index}", "")\
-            .replace("{relevant_snippets}", relevant_snippets)
+            .replace("{relevant_snippets}", relevant_snippets)\
+            .replace("{lego_registry}", lego_registry)\
+            .replace("{credentials_info}", credentials_info)
         
         response = client.beta.chat.completions.parse(
             model="fortiai180-multimodal",

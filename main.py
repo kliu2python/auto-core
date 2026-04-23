@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
-from app.core.config import REPORTS_DIR, LIB_DIR
+from app.core.config import REPORTS_DIR
 from app.core.database import init_db
 from app.core.logging_config import setup_logging, TracingMiddleware
 
@@ -26,7 +26,6 @@ init_db()
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/reports", StaticFiles(directory="reports"), name="reports")
-app.mount("/library", StaticFiles(directory="material_library", html=True), name="library")
 
 app.include_router(router)
 

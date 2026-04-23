@@ -1,0 +1,96 @@
+import importlib
+import inspect
+import logging
+from typing import Any, Dict, List, Type
+from pydantic import BaseModel
+from app.engine.soar.core.driver.base import BaseDriver
+
+logger = logging.getLogger("Registry")
+
+class Registry:
+    """
+    Central registry for all available Lego blocks (Services).
+    Dynamically discovers and routes execution.
+    """
+    _instance = None
+    _services = {} # {service_name: service_class}
+    _actions = {}  # {full_action_name: {class: cls, method: method_name, schema: pydantic_cls}}
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super(Registry, cls).__new__(cls)
+            cls._instance._discover()
+        return cls._instance
+
+    def _discover(self):
+        # Dynamically load all services in app/engine/soar/services/
+        import os
+        services_dir = os.path.join(os.path.dirname(__file__), "services")
+        for filename in os.listdir(services_dir):
+            if filename.endswith(".py") and filename != "__init__.py":
+                module_name = filename[:-3]
+                try:
+                    module = importlib.import_module(f"app.engine.soar.services.{module_name}")
+                    
+                    for name, cls in inspect.getmembers(module, inspect.isclass):
+                        if name.endswith("Service"):
+                            service_key = module_name
+                            self._services[service_key] = cls
+                            
+                            # Register methods
+                            for m_name, m_func in inspect.getmembers(cls, inspect.iscoroutinefunction):
+                                if not m_name.startswith("_"):
+                                    full_name = f"{service_key}.{m_name}"
+                                    # Extract Pydantic schema if present in type hints
+                                    sig = inspect.signature(m_func)
+                                    schema = None
+                                    for param_name, param in sig.parameters.items():
+                                        if param_name != "self" and inspect.isclass(param.annotation) and issubclass(param.annotation, BaseModel):
+                                            schema = param.annotation
+                                            break
+                                    
+                                    self._actions[full_name] = {
+                                        "class": cls,
+                                        "method": m_name,
+                                        "schema": schema
+                                    }
+                except Exception as e:
+                    logger.error(f"Failed to load service {module_name}: {str(e)}")
+        logger.info(f"Registry discovered {len(self._actions)} actions across {len(self._services)} services.")
+
+    async def execute(self, action_name: str, driver: BaseDriver, **params) -> Any:
+        if action_name not in self._actions:
+            raise ValueError(f"Action '{action_name}' not found in registry.")
+        
+        action_meta = self._actions[action_name]
+        cls = action_meta["class"]
+        method_name = action_meta["method"]
+        schema = action_meta["schema"]
+        
+        # Instantiate service with driver
+        service_instance = cls(driver)
+        method = getattr(service_instance, method_name)
+        
+        # Validate params via schema if exists
+        if schema:
+            validated_params = schema(**params)
+            return await method(validated_params)
+        else:
+            return await method(**params)
+
+    def get_available_blocks(self) -> List[Dict[str, Any]]:
+        blocks = []
+        for name, meta in self._actions.items():
+            schema = meta["schema"]
+            params = {}
+            if schema:
+                params = schema.model_json_schema().get("properties", {})
+            
+            blocks.append({
+                "action": name,
+                "description": meta["class"].__doc__ or "",
+                "parameters": params
+            })
+        return blocks
+
+registry = Registry()

@@ -9,11 +9,10 @@ BASE_DIR = Path(__file__).parent.parent.parent
 PROMPTS_DIR = BASE_DIR / "prompts"
 SCRIPTS_DIR = BASE_DIR / "scripts"
 REPORTS_DIR = BASE_DIR / "reports"
-LIB_DIR = BASE_DIR / "material_library"
 KNOWLEDGE_DIR = BASE_DIR / "knowledge"
 
 # Ensure directories exist
-for d in [SCRIPTS_DIR, REPORTS_DIR, LIB_DIR, KNOWLEDGE_DIR]:
+for d in [SCRIPTS_DIR, REPORTS_DIR, KNOWLEDGE_DIR]:
     d.mkdir(exist_ok=True)
 
 # Redis Configuration

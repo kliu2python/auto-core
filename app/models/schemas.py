@@ -5,6 +5,8 @@ class TaskStep(BaseModel):
     step_number: Optional[int] = None
     description: str
     expected_result: Optional[str] = None
+    is_lego: Optional[bool] = Field(False, description="Whether this step is a registered Lego block")
+    lego_id: Optional[int] = Field(None, description="The ID of the matching Lego block in meta_test_cases")
 
 class StrategicPlan(BaseModel):
     test_case_name: str
@@ -24,3 +26,21 @@ class InspectionResult(BaseModel):
     step_completed: bool
     is_loading: bool
     reason: str
+
+class MetaTestCaseSchema(BaseModel):
+    id: Optional[int] = None
+    name: str
+    type: str
+    tags: Optional[str] = None
+    prereq: Optional[str] = None
+    group_id: int
+    steps_json: str # Store as JSON string
+
+class ComposedTestCaseSchema(BaseModel):
+    id: Optional[str] = None
+    name: str
+    url: str
+    goal: str
+    steps_json: str # Store as JSON string
+    creator_id: Optional[int] = None
+    group_id: int

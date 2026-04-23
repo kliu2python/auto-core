@@ -26,6 +26,7 @@ RUN apt-get update && apt-get install -y \
     libgl1 \
     curl \
     gnupg \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Node.js

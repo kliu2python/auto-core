@@ -1,7 +1,7 @@
 # AI Automation Factory (ai-gui-auto-core)
+# End-to-End Automation Agent (auto-core)
 
-## Overview
-The AI Automation Factory is a decoupled, AI-driven GUI automation framework. It utilizes multimodal Large Language Models (LLMs) for visual perception, strategic planning, and autonomous execution. The system is designed to automate complex GUI tasks without relying on brittle DOM selectors by leveraging computer vision and AI reasoning.
+The End-to-End Automation Agent is a decoupled, AI-driven automation framework. It utilizes multimodal Large Language Models (LLMs) for visual perception, strategic planning, and autonomous execution. The system is designed to automate complex tasks across various interfaces without relying on brittle DOM selectors by leveraging computer vision and AI reasoning.
 
 ## Core Features
 

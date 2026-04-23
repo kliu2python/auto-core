@@ -10,19 +10,25 @@ logger.setLevel(logging.INFO)
 
 class Thinker:
     @staticmethod
-    async def call(img_bin, step_desc, feedback, history, material_idx, knowledge, snapshot):
+    async def call(img_bin, step_desc, feedback, history, knowledge, snapshot, credentials=None):
         b64 = base64.b64encode(img_bin).decode('utf-8')
         
         logger.info(f"[Thinker] Analyzing current screen for step: '{step_desc}'")
-        logger.info(f"[Thinker] Context context: {len(history)} previous steps, {len(material_idx)} materials available.")
+        logger.info(f"[Thinker] Context context: {len(history)} previous steps.")
         
+        # Format credentials for the prompt if available
+        creds_context = "None"
+        if credentials:
+            # We only pass the main username and password, masking the password slightly for safety in logs but not for the AI
+            creds_context = f"Username: {credentials.get('u')}, Password: {credentials.get('p')}"
+
         prompt = load_prompt("thinker.md")\
             .replace("{step_desc}", step_desc)\
             .replace("{feedback}", feedback)\
             .replace("{history}", json.dumps(history[-2:]))\
-            .replace("{material_index}", material_idx)\
             .replace("{knowledge}", knowledge)\
-            .replace("{snapshot}", snapshot)
+            .replace("{snapshot}", snapshot)\
+            .replace("{credentials}", creds_context)
         
         try:
             logger.info("[Thinker] Dispatching request to Multimodal AI (fortiai180)...")

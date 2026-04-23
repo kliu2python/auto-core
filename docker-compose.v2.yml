@@ -1,0 +1,115 @@
+version: '3.8'
+
+services:
+  mymaster-v2:
+    image: redis:7-alpine
+    container_name: mymaster-v2
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend-v2
+
+  redis-replica-v2:
+    image: redis:7-alpine
+    container_name: redis-replica-v2
+    command: redis-server --replicaof mymaster-v2 6379 --appendonly yes
+    depends_on:
+      mymaster-v2:
+        condition: service_healthy
+    networks:
+      - backend-v2
+
+  sentinel1-v2:
+    image: bitnami/redis-sentinel:latest
+    container_name: sentinel1-v2
+    environment:
+      - REDIS_MASTER_HOST=mymaster-v2
+      - REDIS_MASTER_PORT_NUMBER=6379
+      - REDIS_SENTINEL_MASTER_NAME=mymaster
+      - REDIS_SENTINEL_QUORUM=1
+      - REDIS_SENTINEL_RESOLVE_HOSTNAMES=yes
+    depends_on:
+      - mymaster-v2
+    networks:
+      - backend-v2
+
+  server-v2:
+    build: .
+    image: gui-automation-core:2.0
+    container_name: server-v2
+    command: /bin/sh -c "sleep 20 && python main.py"
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_MODE=sentinel
+      - REDIS_SENTINELS=sentinel1-v2:26379
+      - REDIS_MASTER_NAME=mymaster
+    depends_on:
+      mymaster-v2:
+        condition: service_healthy
+      sentinel1-v2:
+        condition: service_started
+    volumes:
+      - ./factory.db:/app/factory.db
+      - ./storage:/app/storage
+      - ./reports:/app/reports
+      - ./static:/app/static
+      - ./app:/app/app
+      - ./prompts:/app/prompts
+      - ./main.py:/app/main.py
+      - ./scripts:/app/scripts
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - backend-v2
+    restart: always
+
+  worker-v2:
+    build: .
+    image: gui-automation-core:2.0
+    container_name: worker-v2
+    command: /bin/sh -c "sleep 25 && celery -A app.core.celery_app worker --loglevel=info -P solo"
+    user: root
+    environment:
+      - REDIS_MODE=sentinel
+      - REDIS_SENTINELS=sentinel1-v2:26379
+      - REDIS_MASTER_NAME=mymaster
+    depends_on:
+      mymaster-v2:
+        condition: service_healthy
+      sentinel1-v2:
+        condition: service_started
+    volumes:
+      - ./factory.db:/app/factory.db
+      - ./storage:/app/storage
+      - ./reports:/app/reports
+      - ./static:/app/static
+      - ./app:/app/app
+      - ./prompts:/app/prompts
+      - ./main.py:/app/main.py
+      - ./scripts:/app/scripts
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - backend-v2
+    restart: always
+
+  executor-v2:
+    build:
+      context: .
+      dockerfile: Dockerfile.executor
+    image: automation-factory-executor:2.0
+    container_name: executor-v2
+    command: ["echo", "Executor 2.0 image ready"]
+    networks:
+      - backend-v2
+
+networks:
+  backend-v2:
+
+volumes:
+  data-v2:
+  storage-v2:
+  reports-v2:

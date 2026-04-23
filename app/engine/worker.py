@@ -4,7 +4,7 @@ import logging
 from datetime import datetime
 from app.core.celery_app import celery_app
 from app.engine.agent import StreamingSupervisor, Planner
-from app.core.config import redis_client
+from app.core.config import redis_client, REPORTS_DIR
 from app.engine.docker_executor import DockerManager
 from app.core.database import SessionLocal, Task, ScriptRun
 from app.core.logging_config import task_id_var
@@ -20,7 +20,17 @@ def generate_planning_task(url, goal, task_id, generation_mode="fuzzy"):
     
     async def run_planning():
         try:
-            plan = await Planner.generate(url, goal, generation_mode=generation_mode)
+            db = SessionLocal()
+            task = db.query(Task).filter(Task.id == task_id).first()
+            credentials = None
+            if task and task.credential:
+                credentials = {
+                    "u": task.credential.username,
+                    "p": task.credential.password
+                }
+            db.close()
+
+            plan = await Planner.generate(url, goal, generation_mode=generation_mode, credentials=credentials)
             plan_json = json.dumps(plan.model_dump())
             
             db = SessionLocal()
@@ -184,9 +194,24 @@ def execute_direct_script_task(script_id, run_id):
         DockerManager.stop_container(exec_id)
 
 @celery_app.task(name="execute_automation_task")
-def execute_automation_task(url, goal, group_id, plan_data, task_id):
+def execute_automation_task(task_id):
     token = task_id_var.set(task_id)
-    logger.info(f"Consuming execution task.")
+    
+    db = SessionLocal()
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        logger.error(f"Task {task_id} not found.")
+        task_id_var.reset(token)
+        db.close()
+        return
+
+    url = task.url
+    goal = task.goal
+    group_id = task.group_id
+    plan_data = json.loads(task.plan) if task.plan else None
+    db.close()
+
+    logger.info(f"Consuming execution task: {task_id}")
     
     async def run_mission():
         async def on_step(sd):
@@ -196,34 +221,41 @@ def execute_automation_task(url, goal, group_id, plan_data, task_id):
         supervisor = StreamingSupervisor(task_id=task_id, on_step=on_step)
         redis_client.hset(f"task:{task_id}", mapping={"status": "running"})
         
-        # Fetch credentials from database
+        # Fetch credentials and settings from database
         email_creds = None
+        enable_uiux = True
         db = SessionLocal()
         try:
             task = db.query(Task).filter(Task.id == task_id).first()
-            if task and task.credential:
-                # Prepare credentials for supervisor
-                email_creds = {
-                    "u": task.credential.username,
-                    "p": task.credential.password,
-                    "eu": task.credential.email_user,
-                    "ep": task.credential.email_pass
-                }
-                logger.info(f"Loaded credentials from vault: {task.credential.name}")
+            if task:
+                enable_uiux = task.enable_uiux
+                if task.credential:
+                    # Prepare credentials for supervisor
+                    email_creds = {
+                        "u": task.credential.username,
+                        "p": task.credential.password,
+                        "eu": task.credential.email_user,
+                        "ep": task.credential.email_pass
+                    }
+                    logger.info(f"Loaded credentials from vault: {task.credential.name}")
         except Exception as e:
-            logger.error(f"Error loading credentials: {e}")
+            logger.error(f"Error loading task details: {e}")
         finally:
             db.close()
 
         try:
-            logger.info("Entering container orchestration loop.")
-            await supervisor.run_execution(url=url, goal=goal, plan=plan_data, group_id=group_id, email_creds=email_creds)
+            logger.info(f"Entering container orchestration loop. UIUX Verification: {enable_uiux}")
+            await supervisor.run_execution(url=url, goal=goal, plan=plan_data, group_id=group_id, email_creds=email_creds, enable_uiux=enable_uiux)
             
             db = SessionLocal()
             t = db.query(Task).filter(Task.id == task_id).first()
             if t: 
                 t.status = "completed"
                 t.finished_at = datetime.utcnow()
+                # Update video_url if file exists
+                video_file = REPORTS_DIR / task_id / "execution.webm"
+                if video_file.exists():
+                    t.video_url = f"/reports/{task_id}/execution.webm"
                 db.commit()
             db.close()
             
