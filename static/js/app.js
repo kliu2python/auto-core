@@ -176,7 +176,7 @@ const UI = {
     renderDashboardBase() {
         const h = document.getElementById('mission-header'), b = document.getElementById('mission-body'), f = document.getElementById('mission-footer');
         if (!h || !b || !f || h.innerHTML !== "") return;
-        h.innerHTML = `<div class="table-header-row"><div class="header-title-box"><i data-lucide="list"></i><h2>Mission Control</h2></div><div class="search-wrapper"><input type="text" id="taskSearch" placeholder="Search mission..." value="${State.searchQuery}"></div><div class="filter-controls"><select id="statusFilter"><option value="all">All</option><option value="planning">Planning</option><option value="ready">Ready</option><option value="running">Running</option><option value="completed">Completed</option></select></div><button class="btn btn-blue btn-header" onclick="State.stage=1; State.taskId=''; MissionView.render()"><i data-lucide="plus"></i> New</button></div>`;
+        h.innerHTML = `<div class="table-header-row"><div class="header-title-box"><i data-lucide="list"></i><h2>Mission Control</h2></div><div class="search-wrapper"><input type="text" id="taskSearch" placeholder="Search mission..." value="${State.searchQuery}"></div><div class="filter-controls"><select id="statusFilter"><option value="all">All</option><option value="planning">Planning</option><option value="ready">Ready</option><option value="running">Running</option><option value="completed">Completed</option><option value="achieved">Achieved</option><option value="failed">Failed</option></select></div><button class="btn btn-blue btn-header" onclick="State.stage=1; State.taskId=''; MissionView.render()"><i data-lucide="plus"></i> New</button></div>`;
         b.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>Goal</th><th style="width:100px">Group</th><th style="width:100px">Creator</th><th style="width:100px">Started</th><th style="width:100px">Finished</th><th style="width:120px">Status</th><th style="width:180px">Actions</th></tr></thead><tbody id="task-table-body"><tr><td colspan="7" style="text-align:center; padding:40px; color:var(--text-muted)">Loading missions...</td></tr></tbody></table></div>`;
         f.innerHTML = `<div class="pagination" id="task-pagination"></div>`;
         document.getElementById('taskSearch').oninput = (e) => { State.searchQuery = e.target.value; State.currentPage = 1; this.renderTable(); };
@@ -240,7 +240,7 @@ const UI = {
             <td style="font-weight:600; font-size:13px">${fmtPST(t.started_at)}</td>
             <td style="font-weight:600; font-size:13px">${fmtPST(t.finished_at)}</td>
             <td>
-                <span class="badge ${t.status==='completed'?'badge-green':(t.status==='ready'?'badge-orange':(t.status==='failed'?'badge-red':'badge-blue'))}">${t.status}</span>
+                <span class="badge ${t.status==='completed'?'badge-green':(t.status==='achieved'?'badge-purple':(t.status==='ready'?'badge-orange':(t.status==='failed'?'badge-red':'badge-blue')))}">${t.status}</span>
                 ${t.status === 'failed' && t.failure_reason ? `<div style="font-size:10px; color:var(--danger); margin-top:4px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" title="${t.failure_reason}">${t.failure_reason}</div>` : ''}
             </td>
             <td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Open" onclick="MissionLogic.openTask('${t.id}')"><i data-lucide="external-link"></i></button>${(t.is_mine || State.role === 'admin') ? `<button class="btn btn-outline btn-icon-only" style="${t.is_public ? 'color:var(--primary); border-color:var(--primary); background:rgba(0,112,243,0.1)' : ''}" title="${t.is_public ? 'Unshare' : 'Share with Group'}" onclick="MissionLogic.shareTask('${t.id}', ${!t.is_public})"><i data-lucide="${t.is_public ? 'users-2' : 'share-2'}"></i></button>` : ''}${['ready','failed','planning'].includes(t.status) ? `<button class="btn btn-outline btn-icon-only" title="Regenerate" onclick="MissionLogic.replanTask('${t.id}')"><i data-lucide="rotate-cw"></i></button>` : ''}<button class="btn btn-red-outline btn-icon-only" title="Delete" onclick="MissionLogic.deleteTask('${t.id}')"><i data-lucide="trash-2"></i></button></div></td>
@@ -676,10 +676,9 @@ const MissionLogic = {
                     // Optionally show the code in a modal to the user
                     UI.modal(`<div style="width:700px; padding:20px;">
                         <h3 style="margin-top:0; color:var(--success);"><i data-lucide="check-circle"></i> Compiled Successfully</h3>
-                        <p style="font-size:13px; color:var(--text-secondary)">Saved to <code>${data.file_path}</code>. It will be available in the registry upon restart.</p>
+                        <p style="font-size:13px; color:var(--text-secondary)">Saved to <code>${data.file_path}</code>. It is now <strong>immediately available</strong> in the workshop.</p>
                         <pre style="background:#0d1117; color:#c9d1d9; padding:16px; border-radius:8px; font-family:var(--font-mono); font-size:12px; overflow-x:auto;">${data.code}</pre>
-                    </div>`);
-                    lucide.createIcons();
+                    </div>`);                    lucide.createIcons();
                 } else {
                     UI.toast(data.detail || data.message || 'Failed to compile Lego block.', 'error');
                 }

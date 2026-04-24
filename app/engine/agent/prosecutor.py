@@ -9,6 +9,10 @@ logger.setLevel(logging.INFO)
 class Prosecutor:
     @staticmethod
     async def call(img_bin, step_desc):
+        if not img_bin:
+            logger.warning("[Prosecutor] Empty image binary passed. Assuming step not completed.")
+            return InspectionResult(step_completed=False, is_loading=False, reason="Empty screenshot")
+            
         b64 = base64.b64encode(img_bin).decode('utf-8')
         
         logger.info(f"[Prosecutor] Verifying goal: '{step_desc}'")

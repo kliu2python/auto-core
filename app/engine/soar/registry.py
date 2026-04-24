@@ -1,6 +1,8 @@
 import importlib
 import inspect
 import logging
+import os
+import sys
 from typing import Any, Dict, List, Type
 from pydantic import BaseModel
 from app.engine.soar.core.driver.base import BaseDriver
@@ -11,6 +13,7 @@ class Registry:
     """
     Central registry for all available Lego blocks (Services).
     Dynamically discovers and routes execution.
+    Supports hot-reloading of services.
     """
     _instance = None
     _services = {} # {service_name: service_class}
@@ -22,15 +25,29 @@ class Registry:
             cls._instance._discover()
         return cls._instance
 
+    def reload(self):
+        """Clears current registration and re-scans the services directory."""
+        logger.info("Hot-reloading Lego Registry...")
+        self._services = {}
+        self._actions = {}
+        self._discover()
+
     def _discover(self):
         # Dynamically load all services in app/engine/soar/services/
-        import os
         services_dir = os.path.join(os.path.dirname(__file__), "services")
+        if not os.path.exists(services_dir):
+            os.makedirs(services_dir, exist_ok=True)
+            
         for filename in os.listdir(services_dir):
             if filename.endswith(".py") and filename != "__init__.py":
                 module_name = filename[:-3]
+                full_module_path = f"app.engine.soar.services.{module_name}"
                 try:
-                    module = importlib.import_module(f"app.engine.soar.services.{module_name}")
+                    # If already loaded, reload it to pick up changes
+                    if full_module_path in sys.modules:
+                        module = importlib.reload(sys.modules[full_module_path])
+                    else:
+                        module = importlib.import_module(full_module_path)
                     
                     for name, cls in inspect.getmembers(module, inspect.isclass):
                         if name.endswith("Service"):
@@ -60,7 +77,10 @@ class Registry:
 
     async def execute(self, action_name: str, driver: BaseDriver, **params) -> Any:
         if action_name not in self._actions:
-            raise ValueError(f"Action '{action_name}' not found in registry.")
+            # Try one reload in case it was just added
+            self.reload()
+            if action_name not in self._actions:
+                raise ValueError(f"Action '{action_name}' not found in registry.")
         
         action_meta = self._actions[action_name]
         cls = action_meta["class"]

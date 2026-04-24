@@ -27,7 +27,11 @@ class BaseDriver(ABC):
         pass
 
     @abstractmethod
-    async def scroll_to(self, locator: str, to_top: bool = True) -> None:
+    async def scroll_to(self, direction: str) -> None:
+        pass
+
+    @abstractmethod
+    async def scroll_into_view(self, locator: str) -> None:
         pass
 
     @abstractmethod

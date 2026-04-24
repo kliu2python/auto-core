@@ -74,3 +74,6 @@ Ensure OPENAI_API_KEY and REDIS_URL are correctly configured in the environment 
 - Type Hinting: Mandatory for all function signatures
 - Logging: Use the established tracing system with task_id context
 - Testing: All new features and bug fixes must be accompanied by unit or integration tests
+
+## 📜 Engineering Mandates
+For critical lessons learned, mistake avoidance strategies, and global engineering mandates for this project, please refer to [GEMINI.md](./GEMINI.md).

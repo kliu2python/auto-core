@@ -11,6 +11,9 @@ logger.setLevel(logging.INFO)
 class Thinker:
     @staticmethod
     async def call(img_bin, step_desc, feedback, history, knowledge, snapshot, credentials=None):
+        if not img_bin:
+            raise ValueError("Empty image binary passed to Thinker. Possible screenshot failure.")
+        
         b64 = base64.b64encode(img_bin).decode('utf-8')
         
         logger.info(f"[Thinker] Analyzing current screen for step: '{step_desc}'")

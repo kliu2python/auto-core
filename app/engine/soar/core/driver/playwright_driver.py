@@ -2,179 +2,217 @@ import json
 import base64
 import asyncio
 import logging
+import time
+import re
+import os
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from app.engine.soar.core.driver.base import BaseDriver
 from app.engine.docker_executor import DockerManager
+from app.core.config import REPORTS_DIR
 
 logger = logging.getLogger("PlaywrightDriver")
 logger.setLevel(logging.INFO)
 
 class PlaywrightDriver(BaseDriver):
-    """
-    Adapter for agent-browser CLI running in Docker.
-    Implements BaseDriver for SOAR compatibility.
-    """
-
-    def __init__(self, task_id: str):
+    def __init__(self, task_id: str, on_step: Optional[Callable] = None):
         self.task_id = task_id
         self._session_id = f"docker-{task_id}"
+        self.on_step = on_step
         self.timeline = []
-        self.start_ts = asyncio.get_event_loop().time()
-
-    def _log_action(self, action: str, params: dict):
-        elapsed = asyncio.get_event_loop().time() - self.start_ts
-        self.timeline.append({
-            "action": action,
-            "params": params,
-            "timestamp": elapsed
-        })
-        logger.debug(f"Action Logged: {action} at {elapsed:.2f}s")
+        self.start_ts = time.time()
+        self.credentials = {}
+        self.report_dir = REPORTS_DIR / task_id
+        self.action_counter = 0
 
     @property
-    def session_id(self) -> str:
-        return self._session_id
+    def session_id(self) -> str: return self._session_id
 
-    async def run_cmd(self, cmd: str) -> str:
-        # Helper to run agent-browser commands via DockerManager
-        return DockerManager.run_command(self.task_id, f"agent-browser {cmd}")
+    def reset_timer(self):
+        self.start_ts = time.time()
+        self.timeline = []
+
+    def _log_action(self, action: str, params: dict):
+        elapsed = time.time() - self.start_ts
+        self.timeline.append({
+            "action": action,
+            "params": {k: v for k, v in params.items()},
+            "timestamp": round(max(0, elapsed), 2)
+        })
+        try: (self.report_dir / "execution_timeline.json").write_text(json.dumps(self.timeline, indent=2))
+        except: pass
 
     async def _resolve_locator(self, locator: str) -> str:
-        """Resolves @e refs to human-readable CSS selectors or properties."""
-        if not str(locator).startswith("@e"):
-            return locator
-        
-        # JS snippet to find a stable selector for the element
-        # Logic: ID -> data-testid -> Name -> Placeholder -> Tag+Text
-        resolver_script = f"""
-        (function() {{
-            const el = document.querySelector('[data-agent-ref="{locator[1:]}"]');
-            if (!el) return "{locator}";
-            
-            if (el.id) return "#" + el.id;
-            const name = el.getAttribute('name');
-            if (name) return el.tagName.toLowerCase() + '[name="' + name + '"]';
-            const testid = el.getAttribute('data-testid');
-            if (testid) return '[data-testid="' + testid + '"]';
-            const placeholder = el.getAttribute('placeholder');
-            if (placeholder) return 'input[placeholder="' + placeholder + '"]';
-            
-            // Fallback: Tag + visible text snippet
-            const tag = el.tagName.toLowerCase();
-            const text = (el.innerText || el.value || "").trim().substring(0, 20);
-            if (text) return tag + ":has-text(\\"" + text.replace(/\\"/g, "'") + "\\")";
-            
-            return tag + (el.className ? "." + Array.from(el.classList).join(".") : "");
-        }})()
-        """
+        loc_str = str(locator)
+        if not loc_str.startswith("@e"): return loc_str
+        ref = loc_str[1:] if loc_str.startswith("@") else loc_str
         try:
-            resolved = await self.execute_script(resolver_script)
-            return resolved.strip() if resolved else locator
-        except:
-            return locator
+            script = f"""
+            (function() {{
+                const el = document.querySelector('[data-agent-ref="{ref}"]') || 
+                           document.querySelector('[data-agent-id="{ref}"]');
+                if (!el) return null;
+                return JSON.stringify({{
+                    tag: el.tagName.toLowerCase(),
+                    id: el.id && !el.id.includes('ember') ? el.id : null,
+                    name: el.getAttribute('name'),
+                    placeholder: el.getAttribute('placeholder'),
+                    text: (el.innerText || el.value || "").trim().substring(0, 30)
+                }});
+            }})()
+            """
+            res = await self.execute_script(script)
+            if not res or res == "null": return loc_str
+            info = json.loads(res)
+            if info['id']: return f"#{info['id']}"
+            if info['placeholder']: return f"input[placeholder=\"{info['placeholder']}\"]"
+            if info['name']: return f"{info['tag']}[name=\"{info['name']}\"]"
+            if info['text']:
+                clean_txt = info['text'].replace('"', "'")
+                return f"{info['tag']}:has-text(\"{clean_txt}\")"
+            return info['tag']
+        except: return loc_str
 
-    async def find(self, locator: str, timeout: int = 10) -> Any:
-        # agent-browser doesn't return a handle, but we can verify existence
-        res = await self.run_cmd(f"get box {locator} --json")
-        data = json.loads(res)
-        return data.get("success", False)
+    async def run_cmd(self, cmd: str) -> str:
+        res = DockerManager.run_command(self.task_id, f"agent-browser {cmd}")
+        if "Error:" in res or "✗" in res: raise RuntimeError(f"Browser action failed: {res}")
+        if isinstance(res, str):
+            res = res.strip()
+            while (res.startswith('"') and res.endswith('"')) or (res.startswith("'") and res.endswith("'")):
+                res = res[1:-1].strip()
+            res = res.replace('\\"', '"').replace('\\\\', '\\')
+        return res
 
-    async def find_by_text(self, text: str, exact: bool = True, timeout: int = 10) -> Any:
-        # Simplified: Use text selector if supported or fallback to a heuristic
-        return await self.find(f"text='{text}'" if exact else f"text*='{text}'")
+    async def _push_live_update(self, action: str):
+        self.action_counter += 1
+        try:
+            img_bytes = await self.get_screenshot()
+            if not img_bytes: return
+            # 1. Save numbered snapshot
+            (self.report_dir / f"live_{self.action_counter}.png").write_bytes(img_bytes)
+            # 2. Push to UI
+            if self.on_step:
+                await self.on_step({
+                    "task_id": self.task_id,
+                    "status": "running",
+                    "action": action,
+                    "screenshot": base64.b64encode(img_bytes).decode('utf-8')
+                })
+        except: pass
 
     async def click(self, locator: str) -> None:
         resolved = await self._resolve_locator(locator)
         self._log_action("click", {"locator": resolved, "original_ref": str(locator)})
         await self.run_cmd(f"click {locator} --wait 500")
-
-    async def scroll_to(self, locator: str, to_top: bool = True) -> None:
-        # Basic scroll until visible
-        resolved = await self._resolve_locator(locator)
-        self._log_action("scroll", {"locator": resolved, "original_ref": str(locator)})
-        await self.run_cmd(f"scroll down 500") # Simplified
-
-    async def shadow_click(self, host_selector: str, inner_css: str) -> None:
-        # agent-browser handles shadow DOM via evaluation or specialized selectors if available
-        self._log_action("shadow_click", {"host": host_selector, "inner": inner_css})
-        pass
+        await self._push_live_update(f"Clicked {resolved}")
 
     async def type(self, locator: str, text: str, clear: bool = True) -> None:
         resolved = await self._resolve_locator(locator)
         self._log_action("type", {"locator": resolved, "text": text, "original_ref": str(locator)})
         await self.run_cmd(f"fill {locator} \"{text}\"")
-
-    async def is_visible(self, locator: str, timeout: Optional[int] = None) -> bool:
-        res = await self.run_cmd(f"get box {locator} --json")
-        data = json.loads(res)
-        return data.get("success", False)
-
-    async def get_text(self, locator: str) -> str:
-        # Not directly supported by current agent-browser CLI in a simple way
-        # We might need to extend agent-browser or use eval
-        return ""
-
-    async def get_attribute(self, locator: str, attr: str) -> str:
-        return ""
-
-    async def execute_script(self, script: str, *args: Any) -> Any:
-        b64_script = base64.b64encode(script.encode('utf-8')).decode('utf-8')
-        res = await self.run_cmd(f"eval -b {b64_script}")
-        return res
-
-    async def switch_to_frame(self, locator: Optional[str] = None) -> None:
-        pass
-
-    async def switch_to_window(self, handle: str) -> None:
-        pass
-
-    async def get_url(self) -> str:
-        # Can be fetched via eval
-        res = await self.execute_script("window.location.href")
-        return res.strip()
-
-    async def refresh(self) -> None:
-        await self.execute_script("window.location.reload()")
-
-    async def back(self) -> None:
-        await self.execute_script("window.history.back()")
-
-    async def get_viewport_size(self) -> Dict[str, int]:
-        res = await self.execute_script("JSON.stringify({width: window.innerWidth, height: window.innerHeight})")
-        return json.loads(res)
-
-    async def wait_until(self, predicate: Callable[[], Any], timeout: int = None) -> bool:
-        start_time = asyncio.get_event_loop().time()
-        timeout_s = (timeout or 10000) / 1000
-        while asyncio.get_event_loop().time() - start_time < timeout_s:
-            if await asyncio.to_thread(predicate):
-                return True
-            await asyncio.sleep(0.5)
-        return False
-
-    async def wait_for_condition(self, condition: Any, timeout: int = None) -> Any:
-        pass
-
-    async def get_screenshot(self) -> bytes:
-        container_path = f"/tmp/screenshot_{self.task_id}.png"
-        await self.run_cmd(f"screenshot \"{container_path}\"")
-        # Need a way to get file from container. DockerManager has it.
-        # But this method is expected to return bytes.
-        # I'll implement a temporary local save and read.
-        import os
-        from pathlib import Path
-        local_path = Path(f"/tmp/local_screenshot_{self.task_id}.png")
-        DockerManager.get_file_from_container(self.task_id, container_path, local_path)
-        data = local_path.read_bytes()
-        os.remove(local_path)
-        return data
+        await self._push_live_update(f"Typed in {resolved}")
 
     async def navigate(self, url: str) -> None:
         self._log_action("navigate", {"url": url})
         await self.run_cmd(f"open \"{url}\" --ignore-https-errors")
-        # Give it a moment to load and verify
         await asyncio.sleep(2)
-        current = await self.get_url()
-        logger.info(f"Navigated to: {current}")
+        await self._push_live_update(f"Navigated to {url}")
 
-    def quit(self) -> None:
-        DockerManager.stop_container(self.task_id)
+    async def scroll_to(self, direction: str) -> None:
+        self._log_action("scroll", {"direction": direction})
+        await self.run_cmd(f"scroll {direction} 500")
+        await self._push_live_update(f"Scrolled {direction}")
+
+    async def scroll_into_view(self, locator: str) -> None:
+        resolved = await self._resolve_locator(locator)
+        self._log_action("scroll_into_view", {"locator": resolved, "original_ref": str(locator)})
+        await self.run_cmd(f"scrollintoview {locator}")
+        await self._push_live_update(f"Scrolled {resolved} into view")
+
+    async def find(self, locator: str, timeout: int = 10) -> Any:
+        res = await self.run_cmd(f"get box {locator} --json")
+        try: return json.loads(res).get("success", False)
+        except: return False
+
+    async def find_by_text(self, text: str, exact: bool = True, timeout: int = 10) -> Any:
+        return await self.find(f"text='{text}'" if exact else f"text*='{text}'")
+
+    async def is_visible(self, locator: str, timeout: Optional[int] = None) -> bool:
+        res = await self.run_cmd(f"get box {locator} --json")
+        try: return json.loads(res).get("success", False)
+        except: return False
+
+    async def get_text(self, locator: str) -> str: return await self.run_cmd(f"get text {locator}")
+    async def get_attribute(self, locator: str, attr: str) -> str: return await self.run_cmd(f"get attr {locator} {attr}")
+    async def execute_script(self, script: str, *args: Any) -> Any:
+        b64 = base64.b64encode(script.encode('utf-8')).decode('utf-8')
+        return await self.run_cmd(f"eval -b {b64}")
+
+    async def get_url(self) -> str:
+        res = await self.execute_script("window.location.href")
+        return res.strip() if res else ""
+
+    async def refresh(self) -> None: await self.execute_script("window.location.reload()")
+    async def back(self) -> None: await self.execute_script("window.history.back()")
+    async def get_viewport_size(self) -> Dict[str, int]:
+        res = await self.execute_script("JSON.stringify({width: window.innerWidth, height: window.innerHeight})")
+        try: return json.loads(res)
+        except: return {"width": 1280, "height": 800}
+
+    async def wait_until(self, pr: Callable, timeout: int = None) -> bool:
+        st = time.time()
+        to = (timeout or 10000) / 1000
+        while time.time() - st < to:
+            if await asyncio.to_thread(pr): return True
+            await asyncio.sleep(0.5)
+        return False
+
+    async def fetch_otp(self) -> str:
+        from app.engine.tools.otp_fetcher import fetch_otp_from_email
+        e = self.credentials.get("eu")
+        p = self.credentials.get("ep")
+        return await fetch_otp_from_email(e, p) if e and p else ""
+
+    async def get_screenshot(self) -> bytes:
+        """Robust screenshot capture with docker-cp for reliable DooD retrieval."""
+        mnt_path = f"/app/reports/{self.task_id}/last_snap.png"
+        host_snap = self.report_dir / "last_snap.png"
+        
+        # 1. Trigger agent-browser screenshot inside container
+        await self.run_cmd(f"screenshot \"{mnt_path}\"")
+        
+        # 2. Wait for agent-browser to finish writing inside the container
+        # Even with docker cp, we want to ensure the file exists and is stable inside
+        last_size = -1
+        for i in range(20): # Max 2 seconds
+            try:
+                # Use docker exec to check size inside the container
+                size_str = DockerManager.run_command(self.task_id, f"stat -c %s {mnt_path}")
+                current_size = int(size_str.strip())
+                if current_size > 1000 and current_size == last_size:
+                    # Size is stable, pull it
+                    DockerManager.get_file_from_container(self.task_id, mnt_path, host_snap)
+                    data = host_snap.read_bytes()
+                    if data.startswith(b"\x89PNG"):
+                        return data
+                last_size = current_size
+            except: pass
+            await asyncio.sleep(0.1)
+            
+        # 3. Final attempt with direct pull if loop finished
+        try:
+            DockerManager.get_file_from_container(self.task_id, mnt_path, host_snap)
+            data = host_snap.read_bytes()
+            if data.startswith(b"\x89PNG"):
+                return data
+        except: pass
+
+        err_msg = f"[{self.task_id}] Failed to pull valid screenshot from container {mnt_path}"
+        logger.error(err_msg)
+        raise RuntimeError(err_msg)
+
+    async def switch_to_frame(self, locator: Optional[str] = None) -> None: pass
+    async def switch_to_window(self, handle: str) -> None: pass
+    async def wait_for_condition(self, cond: Any, timeout: int = None) -> Any: pass
+    async def shadow_click(self, host: str, inner: str) -> None: pass
+    def quit(self) -> None: DockerManager.stop_container(self.task_id)

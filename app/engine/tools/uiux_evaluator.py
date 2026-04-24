@@ -2,6 +2,7 @@ import json
 import base64
 import logging
 import asyncio
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from app.core.config import client as ai_client, REPORTS_DIR
@@ -25,9 +26,9 @@ class UIUXEvaluator:
     Independent of functional testing, serves as a non-blocking verification layer.
     """
 
-    def __init__(self, task_id: str):
+    def __init__(self, task_id: str, report_dir: Path):
         self.task_id = task_id
-        self.report_dir = REPORTS_DIR / task_id
+        self.report_dir = report_dir
         self.assessments: List[Dict[str, Any]] = []
         self._lock = asyncio.Lock()
 
@@ -94,6 +95,10 @@ You MUST return your analysis EXACTLY in the following JSON format. Do not inclu
 """
 
     async def analyze(self, screenshot_bytes: bytes, action_desc: str, url: str, language: str = "English"):
+        if not screenshot_bytes:
+            logger.warning(f"[{self.task_id}] UI/UX scan skipped: Empty screenshot bytes.")
+            return
+
         try:
             b64_image = base64.b64encode(screenshot_bytes).decode('utf-8')
             prompt = f"Analyze UI/UX after action: '{action_desc}' on URL: '{url}'."

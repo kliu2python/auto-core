@@ -1,5 +1,6 @@
 import os
 import re
+import json
 from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import List, Dict, Any
@@ -26,29 +27,33 @@ Your task is to take a raw timeline of browser interactions (clicks, types, etc.
 Rules for the generated code:
 1. It MUST use the `BaseDriver` interface (e.g., `await self.driver.click(...)`, `await self.driver.type(...)`).
 2. It MUST be an asynchronous method.
-3. You MUST use the `locator` field from the raw steps as the selector. DO NOT use `original_ref` or values starting with `@e`.
-4. You should infer parameters (like username, password) from the hardcoded text in the raw steps.
-5. Provide ONLY the Python code. No markdown formatting.
-6. The code must include the necessary imports (BaseModel from pydantic, BaseDriver).
-7. Ensure the class name corresponds to the service_name (e.g., if service_name='fortimail', class name='FortimailService').
+3. **Locator Selection**: You MUST use the `locator` field from the raw steps. This field contains high-quality selectors (like #id or input[placeholder="..."]). NEVER use values starting with `@e` or the string "element".
+4. **Dynamic OTP Handling**: If a step involves entering a 6-digit OTP, generate code that calls `await self.driver.fetch_otp()`.
+   - Example: `otp = await self.driver.fetch_otp()`
+5. You should infer parameters (like username, password) from the text in the raw steps and define a Pydantic schema for them.
+6. Provide ONLY the Python code. No markdown.
+7. Include necessary imports: 
+   - `from pydantic import BaseModel`
+   - `from app.engine.soar.core.driver.base import BaseDriver`
 
 Example output structure:
 from pydantic import BaseModel
 from app.engine.soar.core.driver.base import BaseDriver
 
-class {req.action_name.capitalize()}Params(BaseModel):
+class LoginParams(BaseModel):
     username: str
     password: str
 
-class {req.service_name.capitalize()}Service:
-    \"\"\"Generated Service\"\"\"
+class FicService:
     def __init__(self, driver: BaseDriver):
         self.driver = driver
 
-    async def {req.action_name}(self, params: {req.action_name.capitalize()}Params):
-        await self.driver.type("input#user", params.username)
-        await self.driver.type("input#pass", params.password)
-        await self.driver.click("button#submit")
+    async def login(self, params: LoginParams):
+        await self.driver.type('input[placeholder="Email"]', params.username)
+        await self.driver.click('button:has-text("Next")')
+        otp = await self.driver.fetch_otp()
+        if otp:
+            await self.driver.type('input[name="otp"]', otp)
 """
 
         user_prompt = f"""Please convert the following execution steps into the Python code for Service '{req.service_name}' and action '{req.action_name}':
@@ -56,14 +61,12 @@ class {req.service_name.capitalize()}Service:
 Description: {req.description}
 
 Raw Steps:
-{req.steps}
+{json.dumps(req.steps, indent=2)}
 """
 
         try:
-            # Note: Because the user prompt instructs to NOT use markdown blocks, we assume raw output.
-            # But AI often ignores it, so we'll strip markdown blocks if present.
             response = ai_client.chat.completions.create(
-                model="gpt-4o",
+                model="fortiai180",
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
@@ -73,22 +76,17 @@ Raw Steps:
             
             raw_code = response.choices[0].message.content.strip()
             
-            # Strip markdown formatting if the AI still included it
-            if raw_code.startswith("```python"):
-                raw_code = raw_code[9:]
-            elif raw_code.startswith("```"):
-                raw_code = raw_code[3:]
-            if raw_code.endswith("```"):
-                raw_code = raw_code[:-3]
-                
+            # Strip markdown formatting
+            raw_code = re.sub(r'^```python\n', '', raw_code)
+            raw_code = re.sub(r'^```\n', '', raw_code)
+            raw_code = re.sub(r'\n```$', '', raw_code)
             raw_code = raw_code.strip()
             
             # Save the file
+            SERVICES_DIR.mkdir(parents=True, exist_ok=True)
             target_file = SERVICES_DIR / f"{req.service_name.lower()}.py"
             
-            # Simple approach: If the file doesn't exist, write it. 
-            # If it does, we should ideally append the method and schema, but for this MVP, 
-            # we'll create a new file with a dynamic name if it exists to avoid complex AST parsing.
+            # To avoid overwriting existing logic in this MVP, we create unique files
             if target_file.exists():
                 target_file = SERVICES_DIR / f"{req.service_name.lower()}_{req.action_name}.py"
                 
@@ -97,4 +95,6 @@ Raw Steps:
             return {"status": "success", "file_path": str(target_file), "code": raw_code}
 
         except Exception as e:
+            import traceback
+            logger.error(f"Lego Forge failed: {str(e)}\n{traceback.format_exc()}")
             return {"status": "error", "message": str(e)}

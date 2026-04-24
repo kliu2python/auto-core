@@ -26,7 +26,9 @@ Decide the single next atomic action to progress towards the current Strategic S
 # Available Actions
 - `click`: Interaction with elements.
 - `input`: Fill text. Must provide `text`.
-- `scroll`: "up" or "down". Use if target is not visible.
+- `scroll`: Use to navigate long pages.
+  - To scroll a specific element into view: provide `element_ref`. (Recommended for long forms).
+  - To scroll a general direction: set `element_ref: null` and `text: "up" | "down"`.
 - `fetch_otp`: Call only when an OTP/2FA input field is visible and waiting.
 - `wait`: Use if the page is transitioning or loading.
 - `finish`: Use ONLY when the strategic goal is fully met.

@@ -50,12 +50,18 @@ class DockerManager:
         network = DockerManager._get_network()
         
         try:
+            from app.core.config import REPORTS_DIR
             container = docker_sdk_client.containers.get(container_name)
             if container.status != "running":
                 container.start()
             return container
         except docker.errors.NotFound:
-            logger.info(f"Starting container: {container_name} on network: {network}")
+            from app.core.config import REPORTS_DIR
+            host_path = str(REPORTS_DIR.absolute() / task_id)
+            # Ensure host directory exists before mounting
+            os.makedirs(host_path, exist_ok=True)
+            
+            logger.info(f"Starting container: {container_name} with mount: {host_path}")
             return docker_sdk_client.containers.run(
                 IMAGE_NAME,
                 name=container_name,
@@ -63,7 +69,10 @@ class DockerManager:
                 remove=False,
                 tty=True,
                 network=network,
-                shm_size="2g"
+                shm_size="2g",
+                volumes={
+                    host_path: {'bind': f'/app/reports/{task_id}', 'mode': 'rw'}
+                }
             )
 
     @staticmethod

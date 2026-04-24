@@ -306,44 +306,82 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
         return {"history": []}
     
     history = []
-    # Reconstruct based on the saved images in the folder
-    # Prefer action screenshots (with red dots) over pre-action ones
-    pre_images = sorted(list(task_dir.glob("step_*_pre.png")), key=lambda x: int(x.name.split('_')[1]))
-    
-    for img_path in pre_images:
-        step_num = img_path.name.split('_')[1]
-        
-        # Check if an action screenshot exists (this one has the red dot)
-        action_img_path = task_dir / f"step_{step_num}_action.png"
-        target_img = action_img_path if action_img_path.exists() else img_path
-        
-        b64_data = base64.b64encode(target_img.read_bytes()).decode('utf-8')
-        
-        # Try to read matching decision JSON
-        thought = "N/A"
-        action = f"Step {int(step_num)+1}"
-        plan_step_desc = "Visual state capture"
-        json_path = task_dir / f"step_{step_num}_decision.json"
-        
-        if json_path.exists():
+    # 1. Primary: Reconstruct from execution_timeline.json + live screenshots
+    timeline_path = task_dir / "execution_timeline.json"
+    if timeline_path.exists():
+        try:
+            timeline_data = json.loads(timeline_path.read_text(encoding="utf-8"))
+            for i, entry in enumerate(timeline_data):
+                # live_1 corresponds to timeline[0], and so on
+                img_path = task_dir / f"live_{i+1}.png"
+                if not img_path.exists(): continue
+                
+                try:
+                    b64_data = base64.b64encode(img_path.read_bytes()).decode('utf-8')
+                    action = entry.get("action", "unknown")
+                    params = entry.get("params", {})
+                    thought = entry.get("thought", "N/A")
+                    
+                    target = params.get("locator") or params.get("url") or params.get("direction") or "N/A"
+                    action_display = f"{action} -> {target}"
+                    
+                    history.append({
+                        "action": action_display,
+                        "desc": f"Step {i+1}",
+                        "thought": thought,
+                        "screenshot": b64_data,
+                        "has_crop": False,
+                        "step_num": i,
+                        "timestamp": entry.get("timestamp", "0.0")
+                    })
+                except: continue
+        except: pass
+
+    # 2. Fallback: Old step_*_pre.png pattern
+    if not history:
+        pre_images = sorted(list(task_dir.glob("step_*_pre.png")), key=lambda x: int(x.name.split('_')[1]))
+        for img_path in pre_images:
+            step_num = img_path.name.split('_')[1]
+            action_img_path = task_dir / f"step_{step_num}_action.png"
+            target_img = action_img_path if action_img_path.exists() else img_path
+            
             try:
-                data = json.loads(json_path.read_text(encoding="utf-8"))
-                thought = data.get("thought", data.get("explanation", "N/A"))
-                action = f"{data.get('action')} -> {data.get('element_name') or data.get('element_ref') or 'N/A'}"
-            except: pass
+                b64_data = base64.b64encode(target_img.read_bytes()).decode('utf-8')
+                thought = "N/A"
+                action = f"Step {int(step_num)+1}"
+                json_path = task_dir / f"step_{step_num}_decision.json"
+                if json_path.exists():
+                    data = json.loads(json_path.read_text(encoding="utf-8"))
+                    thought = data.get("thought", data.get("explanation", "N/A"))
+                    action = f"{data.get('action')} -> {data.get('element_name') or data.get('element_ref') or 'N/A'}"
 
-        crop_path = f"elements/step_{step_num}_crop.png"
-        has_crop = (task_dir / crop_path).exists()
+                history.append({
+                    "action": action,
+                    "desc": "Visual state capture",
+                    "thought": thought,
+                    "screenshot": b64_data,
+                    "has_crop": (task_dir / f"elements/step_{step_num}_crop.png").exists(),
+                    "step_num": step_num,
+                    "timestamp": datetime.fromtimestamp(img_path.stat().st_mtime).strftime("%H:%M:%S")
+                })
+            except: continue
 
-        history.append({
-            "action": action,
-            "desc": plan_step_desc,
-            "thought": thought,
-            "screenshot": b64_data,
-            "has_crop": has_crop,
-            "step_num": step_num,
-            "timestamp": datetime.fromtimestamp(img_path.stat().st_mtime).strftime("%H:%M:%S")
-        })
+    # 3. Fallback: step_{idx}_{a}.png pattern (intermediate v2)
+    if not history:
+        step_images = sorted(list(task_dir.glob("step_*_*.png")), key=lambda x: x.name)
+        for i, img_path in enumerate(step_images):
+            try:
+                b64_data = base64.b64encode(img_path.read_bytes()).decode('utf-8')
+                history.append({
+                    "action": "Action",
+                    "desc": f"Sub-step {i+1}",
+                    "thought": "N/A",
+                    "screenshot": b64_data,
+                    "has_crop": False,
+                    "step_num": i,
+                    "timestamp": datetime.fromtimestamp(img_path.stat().st_mtime).strftime("%H:%M:%S")
+                })
+            except: continue
 
     uiux_report = None
     uiux_path = task_dir / "ui_verification_report.json"
@@ -366,9 +404,13 @@ from app.engine.compiler.lego_forge import LegoForge, ExtractionRequest
 @router.post("/compiler/extract")
 async def extract_to_lego(req: ExtractionRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     check_admin(current_user)
+    # Timeline now contains high-quality reactive locators, no need for raw log injection.
     result = await LegoForge.extract_to_code(req)
     if result.get("status") == "error":
         raise HTTPException(status_code=500, detail=result.get("message"))
+    
+    # Reload registry to pick up the new block in the UI
+    registry.reload()
     return result
 
 @router.get("/lego/registry")
@@ -513,15 +555,30 @@ async def delete_script(script_id: str, db: Session = Depends(get_db), current_u
 async def save_task_as_case(task_id: str, data: dict = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task: raise HTTPException(status_code=404)
-    
-    script_uuid = uuid.uuid4().hex[:8]
-    script_id = f"script_{script_uuid}"
-    
-    # Target directory: group-specific shared scripts
-    base_dir = SCRIPTS_DIR / f"group_{task.group_id}" / "shared"
-    case_dir = base_dir / script_id
-    case_dir.mkdir(parents=True, exist_ok=True)
-    
+
+    # 1. Create the permanent library record
+    case_id = f"case_{uuid.uuid4().hex[:8]}"
+    new_case = ComposedTestCase(
+        id=case_id,
+        name=data.get("name", f"Case from {task_id}"),
+        url=task.url,
+        goal=task.goal,
+        enable_uiux=task.enable_uiux,
+        language=task.language,
+        steps_json=task.plan,
+        creator_id=current_user.id,
+        group_id=task.group_id
+    )
+    db.add(new_case)
+
+    # 2. Mark the mission as ACHIEVED
+    task.status = "achieved"
+
+    # 3. Add to Audit History
+    db.add(TestCaseHistory(case_id=case_id, user_id=current_user.id, change_summary=f"Mission achieved and registered from Task {task_id}"))
+
+    db.commit()
+    return {"status": "success", "case_id": case_id}    
     case_name = data.get("name", f"Archived Case {task_id}")
     steps = data.get("steps", [])
     
