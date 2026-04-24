@@ -11,69 +11,80 @@ The End-to-End Automation Agent is a decoupled, AI-driven automation framework. 
 - Supervisor: Orchestrates the execution loop between the host system and isolated browser environments.
 - Prosecutor: Validates execution results against expected outcomes to ensure mission success.
 
-### Mission Control and Orchestration
-- Mission Dashboard: Real-time tracking of all automation tasks with status updates (Planning, Running, Completed, Failed).
-- Mission Sharing: Ability to share specific missions with other members of the same organization group by toggling public visibility.
+### Mission Control (Generator)
+- Mission Dashboard: Real-time tracking of all automation tasks with status updates (Planning, Ready, Running, Completed, Failed).
+- Intelligent Planning: Support for Fuzzy (fast) and Precise (KB-aligned) generation modes.
+- Procedural Fidelity: Precise mode breaks down complex tasks into logical UI milestones including Navigation, Initialization, Data Entry, and Finalization.
+- Environment Configuration: Deep integration with Project Groups, Credentials Vault, and ConfigMaps (Environment Variables) for context-aware automation.
 - Strategic Audit: Users can review and modify AI-generated plans before execution begins.
 - Live Execution Streaming: WebSocket-based live logs and screenshot streaming during the execution phase.
 
-### Knowledge and RAG Integration
-- RAG Engine: Knowledge retrieval system using LlamaIndex and BM25 to provide product-specific context (e.g., FortiOS or FortiIsolator documentation).
-- Knowledge Assistant: A chat interface for querying technical documentation to assist in mission planning.
-- Library Management: Browser-based access to stored markdown documentation used by the AI engine.
+### Craft Space (Lego-based Workshop)
+- Component Registry: Access to basic blocks, Meta Lego blocks, and specialized Agentic Skills.
+- Visual Assembly Canvas: Horizontal sidebar for step ordering and high-density tab design (60px height) for space efficiency.
+- Dynamic Parameter Management: Visual chips indicating filled, injected, or empty parameters with a dedicated popup configuration menu.
+- Flow Overview: Real-time vertical visualization of the entire test flow (e.g., LOGIN -> CREATE -> LOGOUT).
+- AI Test Architect: Project-aware chat interface for generating flows using project-specific components and knowledge.
 
-### Material Registry and Workshop
-- UI Component Library: A repository of UI patterns and component images used for template matching and visual recognition.
-- Mission Composer: A visual workshop where users can build automation flows by dragging and dropping UI components, tools, and macros.
-- Automated Material Capture: Ability to save specific UI elements from execution reports directly into the group library for future use.
+### Library and Asset Management
+- Centralized Management: Unified view for Test Case history and the Lego-based Craft Space.
+- Project-Based Filtering: Global project selector that synchronizes component visibility and AI planning context.
+- Meta Lego Blocks: Capability to save composed canvas flows as reusable higher-level building blocks.
+- ConfigMap Integration: Group-specific environment configurations used to guide AI planning and execution.
 
-### Security and Asset Management
-- Credentials Vault: Secure management of product credentials partitioned by user groups.
-- Group-Based RBAC: Role-Based Access Control ensuring users only access missions, assets, and credentials within their assigned groups.
-- Case Archive: Conversion of successful execution timelines into reusable Python scripts and archived test cases.
+### Harness Recovery and Resilience
+- Protocol Fallback: Automatic detection of infrastructure-level blocks with seamless fallback from HTTPS to HTTP.
+- Interstitial Bypass: Automated handling of browser security warnings (e.g., "Your connection is not private") to ensure continuous execution.
+- Fail-Fast Navigation: Strict monitoring of browser error pages (404, site not reached) with immediate failure reporting.
 
-### Visual Architecture
-- Optimized Layout: Enhanced UI width for wide-screen monitors (up to 1800px) to maximize effective data display.
-- Multimodal History: Detailed execution reports including thought processes, action decisions, and visual snapshots for every step.
+### Agentic UI/UX Evaluation
+- Multi-dimensional Scoring: Automated visual validation across 6 dimensions (Localization, Visibility, Layout, Color, Security, Clarity).
+- Native Localization Check: Evaluation of professional terminology and natural phrasing in target languages.
+- Comprehensive Reports: Generation of markdown and JSON reports with severity-ranked findings and objective scoring.
+
+### High-Performance Knowledge Engine
+- Hybrid RAG System: Combines Vector Store Index and BM25 retrieval for high-precision technical documentation search.
+- Retrieve-Only Optimization: Fast retrieval mode that bypasses slow LLM reranking and answer generation during the planning phase.
+- Project-Scoped RAG: Intelligent filtering of knowledge snippets based on the target project (e.g., FOS, FIC, FTM).
 
 ## Technical Stack
 - Backend: FastAPI (Python 3.11+)
 - Task Queue: Celery with Redis (Sentinel Mode supported)
-- Database: SQLAlchemy with SQLite support
-- Vision and Browser: OpenCV and Playwright
-- AI Integration: OpenAI Multimodal API or compatible custom endpoints
-- Knowledge Retrieval: LlamaIndex with BM25 reranking
+- Database: SQLAlchemy with SQLite
+- Vision and Browser: Playwright-CLI with isolated Docker execution
+- AI Integration: fortiai180-multimodal or compatible custom endpoints
+- Knowledge Retrieval: LlamaIndex with BM25 and Hybrid Search
 
-## System Components
+## System Architecture
 
 ### FastAPI Backend (app/api/)
-Handles RESTful API requests and WebSocket connections for task orchestration and real-time observation.
+Provides RESTful endpoints for task management, group administration, and real-time observation via WebSockets.
 
 ### Celery Worker (app/engine/worker.py)
-Processes asynchronous tasks including AI planning, automation execution, and RAG-based knowledge querying.
+Orchestrates high-latency tasks including RAG-based planning, autonomous execution, and asset finalization.
 
 ### Docker Executor (app/engine/docker_executor.py)
-Manages isolated automation-factory-executor containers to provide safe and scalable browser environments.
+Manages ephemeral container environments to provide secure, clean, and reproducible browser sessions.
 
 ## Installation and Execution
 
 ### Dependencies
 1. Install Python requirements: pip install -r requirements.txt
-2. Install Playwright browser engines: playwright install chromium
+2. Install agent-browser: npm i -g agent-browser && agent-browser install
 
 ### Environment Variables
-Ensure OPENAI_API_KEY and REDIS_URL are correctly configured in the environment or .env file.
+Configure OPENAI_API_KEY, REDIS_URL, and DB_URL in the .env file.
 
 ### Running the Stack
-- Full Stack with Docker: docker-compose up --build
+- Full Stack: docker-compose up --build
 - Backend Only: python main.py
 - Worker Only: celery -A app.core.celery_app worker --loglevel=info -P solo
 
 ## Development Conventions
 - Line Limit: 80 characters (PEP8 compliant)
-- Type Hinting: Mandatory for all function signatures
-- Logging: Use the established tracing system with task_id context
-- Testing: All new features and bug fixes must be accompanied by unit or integration tests
+- Type Hinting: Required for all signatures
+- Context Safety: Always use task_id context for logging and image identification
+- Testing: New features must include verification tests using the internal testing framework
 
-## 📜 Engineering Mandates
-For critical lessons learned, mistake avoidance strategies, and global engineering mandates for this project, please refer to [GEMINI.md](./GEMINI.md).
+## Engineering Mandates
+For critical technical constraints, hall of shame records, and architectural mandates, refer to GEMINI.md.

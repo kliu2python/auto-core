@@ -64,17 +64,18 @@ class Planner:
             try:
                 from app.engine.rag_engine import RAGEngine
                 engine = RAGEngine()
-                # Use project_name to filter RAG if possible, or just emphasize in query
+                # Increase retrieval depth for better granularity
                 search_query = f"[{project_name}] {goal}"
-                res = engine.query(search_query, top_n=5, retrieve_only=True)
+                res = engine.query(search_query, top_n=8, retrieve_only=True)
                 context_parts = []
                 for ns in res["sources"]:
-                    # Heuristic: only take relevant files
                     fname = ns.node.metadata.get('file', '').lower()
                     is_relevant = project_name.lower() in fname or "web.md" in fname or "core.md" in fname
                     if is_relevant:
                         context_parts.append(f"Source: {ns.node.metadata.get('file')}\n{ns.node.get_content()}")
                 relevant_snippets = "\n\n".join(context_parts)
+                # Override step_count for complex RAG tasks
+                step_count = "10"
             except Exception as e:
                 print(f"RAG Retrieval failed during precise planning: {e}")
 
