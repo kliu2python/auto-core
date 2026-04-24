@@ -70,7 +70,6 @@ services:
   worker-v2:
     build: .
     image: gui-automation-core:2.0
-    container_name: worker-v2
     command: /bin/sh -c "sleep 25 && celery -A app.core.celery_app worker --loglevel=info -P solo"
     user: root
     environment:

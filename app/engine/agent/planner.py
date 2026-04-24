@@ -1,4 +1,4 @@
-from typing import Optional, List
+from typing import Optional, List, Dict
 from langgraph.graph import StateGraph, END
 from app.models.schemas import StrategicPlan
 from app.core.config import client, load_prompt
@@ -6,7 +6,7 @@ from .base import AgentState
 
 class Planner:
     @staticmethod
-    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", credentials: Optional[dict] = None) -> StrategicPlan:
+    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", credentials: Optional[dict] = None, history: Optional[List[Dict[str, str]]] = None) -> StrategicPlan:
         relevant_snippets = ""
         lego_registry = ""
         credentials_info = "None provided."
@@ -53,12 +53,17 @@ class Planner:
             .replace("{lego_registry}", lego_registry)\
             .replace("{credentials_info}", credentials_info)
         
+        messages = [
+            {"role": "system", "content": "You are a Senior QA Automation Architect. Help the user build a test case by selecting appropriate lego blocks or defining dynamic steps. Response MUST strictly follow the requested JSON format."},
+        ]
+        if history:
+            messages.extend(history)
+        
+        messages.append({"role": "user", "content": f"URL: {url}\nGOAL: {goal}\n\n{prompt}"})
+
         response = client.beta.chat.completions.parse(
             model="fortiai180-multimodal",
-            messages=[
-                {"role": "system", "content": "You are a Senior QA Automation Architect."},
-                {"role": "user", "content": f"URL: {url}\nGOAL: {goal}\n\n{prompt}"}
-            ],
+            messages=messages,
             response_format=StrategicPlan,
         )
         return response.choices[0].message.parsed

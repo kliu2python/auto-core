@@ -111,6 +111,28 @@ def query_knowledge_task(query, session_id):
         error_data = {"status": "failed", "error": str(e), "duration": round(duration, 2)}
         redis_client.set(f"kb:session:{session_id}", json.dumps(error_data), ex=3600)
 
+@celery_app.task(name="generate_test_case_task")
+def generate_test_case_task(prompt, history, session_id, url="http://10.160.13.190"):
+    async def run_gen():
+        try:
+            plan = await Planner.generate(url=url, goal=prompt, history=history)
+            result = {
+                "status": "completed",
+                "test_case_name": plan.test_case_name,
+                "steps": [s.model_dump() for s in plan.steps]
+            }
+            redis_client.set(f"test_case:session:{session_id}", json.dumps(result), ex=3600)
+        except Exception as e:
+            import traceback
+            logger.error(f"Generation error: {traceback.format_exc()}")
+            error_data = {"status": "failed", "error": str(e)}
+            redis_client.set(f"test_case:session:{session_id}", json.dumps(error_data), ex=3600)
+    
+    try:
+        asyncio.run(run_gen())
+    except Exception as e:
+        logger.error(f"Test case generation task runner failed: {e}")
+
 @celery_app.task(name="execute_direct_script_task")
 def execute_direct_script_task(script_id, run_id):
     from app.core.config import SCRIPTS_DIR

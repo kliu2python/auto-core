@@ -4,6 +4,7 @@ import asyncio
 import shutil
 import base64
 import os
+import traceback
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from pathlib import Path
@@ -442,6 +443,7 @@ async def list_legos(db: Session = Depends(get_db)):
             "type": "action",
             "tags": ["SYSTEM", b['action'].split('.')[0].upper()],
             "parameters": b['parameters'],
+            "steps": {"parameters": b['parameters']},
             "description": b['description']
         })
         
@@ -508,6 +510,25 @@ async def get_case_runs(case_id: str, db: Session = Depends(get_db)):
     case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
     tasks = db.query(Task).filter(Task.plan == case.steps_json).order_by(Task.created_at.desc()).limit(20).all()
     return [{"task_id": t.id, "status": t.status, "created_at": t.created_at.isoformat()} for t in tasks]
+
+class GenerateRequest(BaseModel):
+    prompt: str
+    history: Optional[List[Dict[str, str]]] = []
+    url: Optional[str] = "http://10.160.13.190"
+
+@router.post("/test-cases/generate")
+async def generate_steps(req: GenerateRequest):
+    session_id = f"gen_{uuid.uuid4().hex[:8]}"
+    from app.engine.worker import generate_test_case_task
+    generate_test_case_task.delay(req.prompt, req.history, session_id, req.url)
+    return {"session_id": session_id}
+
+@router.get("/test-cases/result/{session_id}")
+async def get_generation_result(session_id: str):
+    data = redis_client.get(f"test_case:session:{session_id}")
+    if not data:
+        return {"status": "processing"}
+    return json.loads(data)
 
 @router.post("/test-cases")
 async def create_composed_case(name: str = Body(...), url: str = Body(...), group_id: int = Body(...), goal: str = Body("Craft Space Composition"), enable_uiux: bool = Body(True), language: str = Body("English"), steps_json: str = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -1152,6 +1173,70 @@ async def get_my_profile(current_user: User = Depends(get_current_user)):
         "role": current_user.role,
         "groups": [{"id": g.id, "name": g.name} for g in current_user.groups]
     }
+
+# --- ConfigMaps (Group Assets) ---
+@router.get("/config-maps")
+async def list_config_maps(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    if current_user.role == "admin":
+        maps = db.query(ConfigMap).all()
+    else:
+        group_ids = [g.id for g in current_user.groups]
+        maps = db.query(ConfigMap).filter(ConfigMap.group_id.in_(group_ids)).all()
+    return [{
+        "id": m.id,
+        "name": m.name,
+        "filename": m.filename,
+        "group_name": m.group.name,
+        "group_id": m.group_id,
+        "created_at": m.created_at.isoformat()
+    } for m in maps]
+
+@router.post("/config-maps")
+async def upload_config_map(
+    name: str = Form(...),
+    group_id: int = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Authorization: Ensure user belongs to group OR is admin
+    if current_user.role != "admin" and group_id not in [g.id for g in current_user.groups]:
+        raise HTTPException(status_code=403, detail="You do not have permission to upload to this group.")
+    
+    content = await file.read()
+    new_map = ConfigMap(
+        name=name,
+        filename=file.filename,
+        content_type=file.content_type,
+        data=content,
+        group_id=group_id
+    )
+    db.add(new_map)
+    db.commit()
+    return {"status": "success", "id": new_map.id}
+
+@router.delete("/config-maps/{map_id}")
+async def delete_config_map(map_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    m = db.query(ConfigMap).get(map_id)
+    if not m: raise HTTPException(status_code=404)
+    
+    if current_user.role != "admin" and m.group_id not in [g.id for g in current_user.groups]:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this asset")
+        
+    db.delete(m)
+    db.commit()
+    return {"status": "success"}
+
+@router.get("/config-maps/{map_id}/content")
+async def get_config_map_content(map_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    m = db.query(ConfigMap).get(map_id)
+    if not m: raise HTTPException(status_code=404)
+    
+    # Authorization check
+    if current_user.role != "admin" and m.group_id not in [g.id for g in current_user.groups]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+        
+    return Response(content=m.data, media_type=m.content_type)
 
 # --- Credentials Vault (Group Asset) ---
 @router.get("/credentials")

@@ -24,6 +24,7 @@ class PlaywrightDriver(BaseDriver):
         self.credentials = {}
         self.report_dir = REPORTS_DIR / task_id
         self.action_counter = 0
+        self._lock = asyncio.Lock()
 
     @property
     def session_id(self) -> str: return self._session_id
@@ -74,14 +75,15 @@ class PlaywrightDriver(BaseDriver):
         except: return loc_str
 
     async def run_cmd(self, cmd: str) -> str:
-        res = DockerManager.run_command(self.task_id, f"agent-browser {cmd}")
-        if "Error:" in res or "✗" in res: raise RuntimeError(f"Browser action failed: {res}")
-        if isinstance(res, str):
-            res = res.strip()
-            while (res.startswith('"') and res.endswith('"')) or (res.startswith("'") and res.endswith("'")):
-                res = res[1:-1].strip()
-            res = res.replace('\\"', '"').replace('\\\\', '\\')
-        return res
+        async with self._lock:
+            res = DockerManager.run_command(self.task_id, f"agent-browser {cmd}")
+            if "Error:" in res or "✗" in res: raise RuntimeError(f"Browser action failed: {res}")
+            if isinstance(res, str):
+                res = res.strip()
+                while (res.startswith('"') and res.endswith('"')) or (res.startswith("'") and res.endswith("'")):
+                    res = res[1:-1].strip()
+                res = res.replace('\\"', '"').replace('\\\\', '\\')
+            return res
 
     async def _push_live_update(self, action: str):
         self.action_counter += 1
@@ -106,11 +108,23 @@ class PlaywrightDriver(BaseDriver):
         await self.run_cmd(f"click {locator} --wait 500")
         await self._push_live_update(f"Clicked {resolved}")
 
+    def _resolve_text(self, text: str) -> str:
+        if not isinstance(text, str): return text
+        # Simple resolution for vault credentials
+        res = text
+        if "{{username}}" in res: res = res.replace("{{username}}", self.credentials.get("u", ""))
+        if "{{password}}" in res: res = res.replace("{{password}}", self.credentials.get("p", ""))
+        if "{{email}}" in res: res = res.replace("{{email}}", self.credentials.get("eu", ""))
+        return res
+
     async def type(self, locator: str, text: str, clear: bool = True) -> None:
-        resolved = await self._resolve_locator(locator)
-        self._log_action("type", {"locator": resolved, "text": text, "original_ref": str(locator)})
-        await self.run_cmd(f"fill {locator} \"{text}\"")
-        await self._push_live_update(f"Typed in {resolved}")
+        resolved_text = self._resolve_text(text)
+        resolved_loc = await self._resolve_locator(locator)
+        self._log_action("type", {"locator": resolved_loc, "text": resolved_text, "original_ref": str(locator)})
+        # Use escaped text for shell command
+        safe_text = resolved_text.replace('"', '\\"')
+        await self.run_cmd(f"fill {locator} \"{safe_text}\"")
+        await self._push_live_update(f"Typed in {resolved_loc}")
 
     async def navigate(self, url: str) -> None:
         self._log_action("navigate", {"url": url})

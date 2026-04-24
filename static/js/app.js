@@ -25,6 +25,7 @@ let State = {
     activeSkills: [], // Non-linear tools (UIUX, OTP, etc)
     composedSteps: [], // Current blocks in generator
     testCases: [], // Saved composed cases
+    aiChatHistory: [], // Session history for AI Test Builder
     // Execution Review State
     viewerIndex: -1,
     issues: [],
@@ -1136,38 +1137,71 @@ const CaseArchive = {
     renderCraftSpace(container) {
         container.innerHTML = `
             <div class="workshop-layout" style="height: calc(100vh - 180px)">
+                <!-- Column 1: Left Browser -->
                 <aside class="component-browser">
-                    <div class="browser-header"><i data-lucide="package"></i><span>Logic Blocks</span></div>
-                    <div class="browser-tabs">
-                        <div class="browser-tab ${State.browserTab==='test'?'active':''}" onclick="CaseArchive.setBrowserTab('test')">Test</div>
-                        <div class="browser-tab ${State.browserTab==='tool'?'active':''}" onclick="CaseArchive.setBrowserTab('tool')">Tool</div>
-                        <div class="browser-tab ${State.browserTab==='cred'?'active':''}" onclick="CaseArchive.setBrowserTab('cred')">Cred</div>
+                    <div class="browser-tabs" style="margin-top: 16px">
+                        <div class="browser-tab ${State.browserTab==='test'?'active':''}" onclick="window.CaseArchive.setBrowserTab('test')">Test</div>
+                        <div class="browser-tab ${State.browserTab==='tool'?'active':''}" onclick="window.CaseArchive.setBrowserTab('tool')">Tool</div>
+                        <div class="browser-tab ${State.browserTab==='cred'?'active':''}" onclick="window.CaseArchive.setBrowserTab('cred')">Cred</div>
                     </div>
-                    <div class="browser-search"><input type="text" id="browser-search-input" placeholder="Search..." oninput="CaseArchive.renderRegistryList(this.value)"></div>
+                    <div class="browser-search"><input type="text" id="browser-search-input" placeholder="Search..." oninput="window.CaseArchive.renderRegistryList(this.value)"></div>
                     <div id="registry-list" class="component-list"></div>
                 </aside>
+
+                <!-- Column 2: Middle Canvas -->
                 <main class="assembly-workspace">
                     <div class="assembly-header">
                         <div class="header-title-box"><h2>Assembly Canvas</h2></div>
                         <div class="assembly-actions">
                             <button class="btn btn-outline btn-sm" onclick="window.CaseArchive.clearCanvas()">Clear</button>
-                            <button class="btn btn-blue btn-sm" onclick="window.CaseArchive.saveCanvas()">Save to Library</button>
+                            <button class="btn btn-blue btn-sm" onclick="window.CaseArchive.saveCanvas()"><i data-lucide="save"></i> Save to Library</button>
                         </div>
                     </div>
-                    <div id="skills-area" class="active-skills-bar"></div>
-                    <div id="composed-canvas" class="assembly-line"></div>
-                    <div class="ai-architect-area">
-                        <div id="ai-chat-history" class="ai-chat-history"></div>
-                        <div class="ai-chat-input-box">
-                            <textarea id="ai-architect-input" placeholder="Ask AI to build a flow..." onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); window.CaseArchive.askAI(); }"></textarea>
+                    <div id="skills-area" class="active-skills-bar">
+                         ${State.activeSkills.length ? State.activeSkills.map(s => `<div class="skill-chip active"><i data-lucide="zap"></i> ${s}</div>`).join('') : '<span style="font-size:12px; color:var(--text-muted)">No active agentic skills. Add from Tool tab.</span>'}
+                    </div>
+                    <div id="composed-canvas" class="assembly-line" style="flex:1; overflow-y:auto; padding:20px;">
+                        <!-- Steps rendered here -->
+                    </div>
+                </main>
+
+                <!-- Column 3: Right AI Builder -->
+                <aside class="ai-builder-panel">
+                    <div class="ai-builder-header">
+                        <h3><i data-lucide="sparkles" style="color:var(--primary)"></i> AI Test Builder</h3>
+                        <button class="btn btn-outline btn-xs" onclick="window.CaseArchive.clearAIChat()" title="Clear Session"><i data-lucide="trash-2"></i></button>
+                    </div>
+                    <div id="ai-chat-history" class="ai-builder-chat">
+                        <div class="chat-bubble ai">Hello! I can help you assemble test flows. Describe what you want to achieve, and I'll generate the steps for you.</div>
+                    </div>
+                    <div class="ai-builder-input-area">
+                        <div class="ai-input-container">
+                            <textarea id="ai-architect-input" placeholder="e.g. Build a login flow for FIC..." onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault(); window.CaseArchive.askAI();}"></textarea>
                             <button class="ai-send-btn" onclick="window.CaseArchive.askAI()"><i data-lucide="send"></i></button>
                         </div>
                     </div>
-                </main>
+                </aside>
             </div>`;
+        
         this.renderRegistryList();
         this.renderComposedCanvas();
-        lucide.createIcons({ props: { query: '#library-main-content' } });
+        
+        // Restore chat bubbles if any
+        if (State.aiChatHistory.length > 0) {
+            const hist = document.getElementById('ai-chat-history');
+            if (hist) {
+                hist.innerHTML = ''; 
+                State.aiChatHistory.forEach(msg => {
+                    const div = document.createElement('div');
+                    div.className = `chat-bubble ${msg.role === 'assistant' ? 'ai' : 'user'}`;
+                    div.innerText = msg.content;
+                    hist.appendChild(div);
+                });
+                hist.scrollTop = hist.scrollHeight;
+            }
+        }
+
+        lucide.createIcons();
     },
 
     setBrowserTab(tab) {
@@ -1352,7 +1386,7 @@ const CaseArchive = {
                                 <div class="step-num">${idx+1}</div>
                                 <div class="step-content">
                                     <div class="step-header">
-                                        <span class="step-action-name">${s.action}</span>
+                                        <span class="step-action-name">${s.action || s.action_name || 'Dynamic Action'}</span>
                                     </div>
                                     <div class="step-params-grid">
                                         ${Object.entries(s.params || {}).map(([k,v]) => `
@@ -1368,9 +1402,10 @@ const CaseArchive = {
                 // Generate Pytest Code Preview
                 let code = `import pytest\nfrom playwright.sync_api import Page\n\n@pytest.mark.automation\ndef test_${c.id}():\n    # Goal: ${c.goal}\n    # Target: ${c.url}\n\n`;
                 steps.forEach(s => {
-                    code += `    # Step: ${s.action}\n`;
-                    if(s.action.includes('login')) code += `    page.goto("${c.url}")\n    page.fill('input[name="user"]', "${s.params.username}")\n    page.fill('input[name="pass"]', "${s.params.password}")\n    page.click('button[type="submit"]')\n`;
-                    else code += `    # Execute block: ${s.action}(${JSON.stringify(s.params)})\n    # self.registry.execute("${s.action}", driver, **params)\n`;
+                    const act = s.action || s.action_name || "unknown";
+                    code += `    # Step: ${act}\n`;
+                    if(act.includes('login')) code += `    page.goto("${c.url}")\n    page.fill('input[name="user"]', "${(s.params||{}).username || ''}")\n    page.fill('input[name="pass"]', "${(s.params||{}).password || ''}")\n    page.click('button[type="submit"]')\n`;
+                    else code += `    # Execute block: ${act}(${JSON.stringify(s.params || {})})\n    # self.registry.execute("${act}", driver, **params)\n`;
                 });
                 container.innerHTML = `<div class="code-preview-area">${code}</div>`;
             }
@@ -1424,7 +1459,7 @@ const CaseArchive = {
         CaseArchive.saveEditorChanges = async (cid, sJson) => {
             const payload = { steps_json: JSON.stringify(steps) };
             const res = await Auth.fetch(`/cases/${cid}`, { method: 'PUT', body: JSON.stringify(payload) });
-            if(res.ok) { UI.toast('Changes saved and audited', 'success'); UI.closeModal(); CaseArchive.list(); CaseArchive.render(); }
+            if(res.ok) { UI.toast('Changes saved and audited', 'success'); UI.closeModal(); await CaseArchive.list(); CaseArchive.render(); }
         };
 
         renderEditorUI();
@@ -1498,7 +1533,7 @@ const CaseArchive = {
                 </div>
                 <div class="step-content">
                     <div class="step-header">
-                        <span class="step-action-name">${s.action}</span>
+                        <span class="step-action-name">${s.action || s.action_name || 'Dynamic Action'}</span>
                     </div>
                     <div class="step-params-grid">
                         ${this.renderParamsUI(s)}
@@ -1535,7 +1570,16 @@ const CaseArchive = {
     },
 
     updateParam(id, key, val) { const s = State.composedSteps.find(x=>x.id===id); if(s) s.params[key]=val; },
-    bindSource(id, key, source) { UI.toast(`Binding ${key} to ${source}`, 'info'); },
+    bindSource(id, key, source) { 
+        if (source === 'cred') {
+            const val = (key.toLowerCase().includes('pass') || key.toLowerCase().includes('secret')) ? '{{password}}' : '{{username}}';
+            this.updateParam(id, key, val);
+            this.renderComposedCanvas();
+            UI.toast(`Bound ${key} to Vault Credential`, 'success');
+        } else {
+            UI.toast(`Binding ${key} to ${source}`, 'info'); 
+        }
+    },
     removeStep(id) { State.composedSteps = State.composedSteps.filter(s=>s.id!==id); this.renderComposedCanvas(); },
     moveStep(idx, dir) {
         const target = idx + dir; if (target < 0 || target >= State.composedSteps.length) return;
@@ -1544,24 +1588,65 @@ const CaseArchive = {
     },
     clearCanvas() { State.composedSteps = []; this.renderComposedCanvas(); },
 
+    clearAIChat() {
+        State.aiChatHistory = [];
+        const hist = document.getElementById('ai-chat-history');
+        if (hist) hist.innerHTML = '<div class="chat-bubble ai">Session cleared. How can I help you?</div>';
+        UI.toast('AI Session Cleared', 'info');
+    },
+
     async askAI() {
         const input = document.getElementById('ai-architect-input');
         const prompt = input.value.trim(); if (!prompt) return;
-        this.addChatMessage('user', prompt); input.value = '';
+        
+        const userMsg = { role: 'user', content: prompt };
+        State.aiChatHistory.push(userMsg);
+        this.addChatMessage('user', prompt); 
+        input.value = '';
+        
         UI.toast('AI Architect analyzing...', 'info');
         try {
-            const res = await Auth.fetch('/test-cases/generate', { method: 'POST', body: JSON.stringify({ prompt }) });
-            const data = await res.json();
-            const newSteps = typeof data.steps_json === 'string' ? JSON.parse(data.steps_json) : data.steps_json;
-            State.composedSteps = newSteps.map(s => ({ ...s, id: Date.now() + Math.random() }));
-            this.addChatMessage('ai', 'Workflow assembled. Review the canvas above.');
-            this.renderComposedCanvas();
-        } catch (e) { this.addChatMessage('ai', 'Error generating flow.'); }
+            const res = await Auth.fetch('/test-cases/generate', { 
+                method: 'POST', 
+                body: JSON.stringify({ 
+                    prompt,
+                    history: State.aiChatHistory.slice(0, -1)
+                }) 
+            });
+            const { session_id } = await res.json();
+
+            // Polling mechanism
+            const poll = async () => {
+                try {
+                    const r = await Auth.fetch(`/test-cases/result/${session_id}`);
+                    const data = await r.json();
+                    if (data.status === 'processing') {
+                        setTimeout(poll, 1500);
+                    } else if (data.status === 'completed') {
+                        const aiMsg = data.test_case_name ? `Assembled flow for "${data.test_case_name}".` : 'Workflow assembled. Review the canvas.';
+                        State.aiChatHistory.push({ role: 'assistant', content: aiMsg });
+                        this.addChatMessage('ai', aiMsg);
+
+                        const newSteps = data.steps || [];
+                        State.composedSteps = newSteps.map(s => ({ ...s, id: Date.now() + Math.random(), params: s.params || {} }));
+                        this.renderComposedCanvas();
+                    } else {
+                        throw new Error(data.error || 'Generation failed');
+                    }
+                } catch (err) {
+                    this.addChatMessage('ai', 'Generation error: ' + err.message);
+                }
+            };
+            poll();
+        } catch (e) { 
+            console.error(e);
+            this.addChatMessage('ai', 'Error connecting to AI Architect.'); 
+        }
     },
 
     addChatMessage(role, text) {
         const hist = document.getElementById('ai-chat-history'); if(!hist) return;
-        const div = document.createElement('div'); div.className = `chat-bubble ${role}`; div.innerText = text;
+        const div = document.createElement('div'); div.className = `chat-bubble ${role==='user'?'user':'ai'}`; div.innerText = text;
         hist.appendChild(div); hist.scrollTop = hist.scrollHeight;
     },
 
@@ -1602,7 +1687,7 @@ const CaseArchive = {
             if (res.ok) { 
                 UI.toast(isEditing ? 'Updated successfully!' : 'Test Case saved!', 'success'); 
                 State.editingCaseId = null;
-                this.list(); this.switchView('missions'); 
+                await this.list(); this.switchView('missions'); 
             }
         });
     },
@@ -1648,19 +1733,19 @@ const CaseArchive = {
         UI.modal(content); renderModalTags();
         CaseArchive.saveTags = async (cid, tags) => {
             const res = await Auth.fetch(`/cases/${cid}/tags`, { method:'PUT', body:JSON.stringify(tags) });
-            if(res.ok){ UI.toast('Tags updated','success'); UI.closeModal(); this.list(); this.render(); }
+            if(res.ok){ UI.toast('Tags updated','success'); UI.closeModal(); await this.list(); this.render(); }
         };
     },
 
     async toggleStatus(id) {
         const res = await Auth.fetch(`/cases/${id}/toggle-status`, { method: 'PATCH' });
-        if (res.ok) { UI.toast('Status updated', 'success'); this.list(); this.render(); }
+        if (res.ok) { UI.toast('Status updated', 'success'); await this.list(); this.render(); }
     },
 
     async deleteCase(id) {
         UI.confirm('Are you sure you want to delete this test case permanently?', async () => {
             const res = await Auth.fetch(`/cases/${id}`, { method: 'DELETE' });
-            if (res.ok) { UI.toast('Test case deleted', 'success'); this.list(); this.render(); }
+            if (res.ok) { UI.toast('Test case deleted', 'success'); await this.list(); this.render(); }
         });
     },
 
@@ -2060,12 +2145,68 @@ const ConfigMap = {
                 <td><span class="badge badge-blue">${m.group_name}</span></td>
                 <td>${new Date(m.created_at).toLocaleString()}</td>
                 <td>
-                    <button class="btn btn-red-outline btn-icon-only" onclick="ConfigMap.delete(${m.id})">
-                        <i data-lucide="trash-2"></i>
-                    </button>
+                    <div style="display:flex; gap:8px">
+                        <button class="btn btn-outline btn-icon-only" onclick="ConfigMap.view(${m.id})" title="View Content">
+                            <i data-lucide="eye"></i>
+                        </button>
+                        <button class="btn btn-outline btn-icon-only" onclick="ConfigMap.download(${m.id})" title="Download">
+                            <i data-lucide="download"></i>
+                        </button>
+                        <button class="btn btn-red-outline btn-icon-only" onclick="ConfigMap.delete(${m.id})" title="Delete">
+                            <i data-lucide="trash-2"></i>
+                        </button>
+                    </div>
                 </td>
             </tr>`).join('');
         lucide.createIcons({ props: { query: '#config-table-body' } });
+    },
+    async view(id) {
+        const res = await Auth.fetch(`/config-maps/${id}/content`);
+        const blob = await res.blob();
+        const text = await blob.text();
+        
+        // Large file protection: limit preview to 100KB
+        const limit = 100 * 1024;
+        let displayContent = text;
+        let warning = '';
+        if (blob.size > limit) {
+            displayContent = text.substring(0, limit) + "\n\n... [ TRUNCATED DUE TO SIZE ] ...";
+            warning = `<div style="background:#fff7ed; color:#9a3412; padding:8px 12px; font-size:12px; border-radius:6px; margin-bottom:12px; display:flex; align-items:center; gap:8px">
+                <i data-lucide="alert-triangle" style="width:16px"></i> Large file detected (${(blob.size/1024).toFixed(1)} KB). Showing first 100KB only.
+            </div>`;
+        }
+
+        const content = `
+            <div style="width:900px; max-height:80vh; display:flex; flex-direction:column; padding:20px">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px">
+                    <h3 style="margin:0">Configuration Preview</h3>
+                    <button class="btn btn-icon-only" onclick="UI.closeModal()"><i data-lucide="x"></i></button>
+                </div>
+                ${warning}
+                <div class="code-preview-area" style="flex:1; min-height:400px; font-size:12px">${displayContent.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>
+                <div style="margin-top:20px; display:flex; justify-content:flex-end">
+                    <button class="btn btn-blue" onclick="ConfigMap.download(${id})"><i data-lucide="download"></i> Download Full File</button>
+                </div>
+            </div>`;
+        UI.modal(content);
+        lucide.createIcons({ props: { query: '.overlay' } });
+    },
+    async download(id) {
+        const res = await Auth.fetch(`/config-maps/${id}/content`);
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        
+        // Try to get filename from list
+        const maps = await (await Auth.fetch('/config-maps')).json();
+        const map = maps.find(m => m.id === id);
+        
+        a.href = url;
+        a.download = map ? map.filename : `config_${id}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        window.URL.revokeObjectURL(url);
+        a.remove();
     },
     async uploadPrompt() {
         const allGroups = await (await Auth.fetch('/groups/list')).json();
