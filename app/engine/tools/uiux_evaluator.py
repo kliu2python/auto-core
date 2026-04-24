@@ -41,6 +41,8 @@ The target localization language for this application is currently: {language}.
 
 ### Evaluation Criteria & Weighting (Total: 40 Points)
 
+CRITICAL: If the screenshot displays a browser-level error (e.g., "This site can’t be reached", "DNS_PROBE_FINISHED_NXDOMAIN", "404 Not Found", "Access Denied" at the infrastructure level), you MUST set `is_ui_acceptable` to `false` and set the `total_score` to 0, regardless of how "well-designed" the error page is.
+
 You must score the UI/UX based on the following 6 dimensions. Be extremely strict and analytical.
 
 1. Grammar & Localization (Max: 10 points)

@@ -70,10 +70,12 @@ class Task(Base):
     creator_id = Column(Integer, ForeignKey("users.id"))
     group_id = Column(Integer, ForeignKey("groups.id"))
     credential_id = Column(Integer, ForeignKey("credentials.id"), nullable=True)
+    config_map_id = Column(Integer, ForeignKey("config_maps.id"), nullable=True)
     
     creator = relationship("User", back_populates="tasks")
     group = relationship("Group", back_populates="tasks")
     credential = relationship("Credential")
+    config_map = relationship("ConfigMap")
 
 class Issue(Base):
     __tablename__ = "issues"

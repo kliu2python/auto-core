@@ -6,17 +6,33 @@ from .base import AgentState
 
 class Planner:
     @staticmethod
-    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", credentials: Optional[dict] = None, history: Optional[List[Dict[str, str]]] = None, group_id: Optional[int] = None) -> StrategicPlan:
+    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", credentials: Optional[dict] = None, history: Optional[List[Dict[str, str]]] = None, group_id: Optional[int] = None, config_map_id: Optional[int] = None) -> StrategicPlan:
         relevant_snippets = ""
         lego_registry = ""
         credentials_info = "None provided."
+        config_map_info = "None provided."
+        project_name = "General"
         
         if credentials:
             credentials_info = f"Username: {credentials.get('u')}. (Password is available but hidden in logs for security)."
 
-        # 1. Fetch Lego blocks from Database (Composed/Meta cases)
-        from app.core.database import SessionLocal, MetaTestCase, ComposedTestCase
+        # Fetch Project and Config Map
+        from app.core.database import SessionLocal, MetaTestCase, ComposedTestCase, ConfigMap, Group
         db = SessionLocal()
+        if group_id:
+            group = db.query(Group).get(group_id)
+            if group: project_name = group.name
+
+        if config_map_id:
+            cm = db.query(ConfigMap).get(config_map_id)
+            if cm and cm.data:
+                try:
+                    decoded_content = cm.data.decode('utf-8')
+                    config_map_info = f"ConfigMap Name: {cm.name}\nContent:\n{decoded_content}"
+                except Exception as de:
+                    config_map_info = f"ConfigMap Name: {cm.name}\n(Content binary/not decodable: {de})"
+
+        # 1. Fetch Lego blocks from Database (Composed/Meta cases)
         try:
             query = db.query(ComposedTestCase).filter(ComposedTestCase.tags.contains("meta"))
             if group_id:
@@ -24,12 +40,21 @@ class Planner:
             db_legos = query.all()
             db_list = [f"DB_BLOCK | ID: {l.id} | Name: {l.name} | Goal: {l.goal}" for l in db_legos]
             
-            # 2. Fetch Code-defined Actions from Registry
+            # 2. Fetch Code-defined Actions from Registry (FILTERED by Project Prefix)
             from app.engine.soar.registry import registry
             code_blocks = registry.get_available_blocks()
-            code_list = [f"CODE_ACTION | Action: {b['action']} | Description: {b['description']} | Params: {list(b['parameters'].keys())}" for b in code_blocks]
             
-            lego_registry = "AVAILABLE BLOCKS:\n" + "\n".join(db_list + code_list)
+            # Define prefix mapping
+            prefixes = []
+            if project_name == "FOS": prefixes = ["fgt.", "web.", "core."]
+            elif project_name == "FIC": prefixes = ["fic.", "web.", "core."]
+            elif project_name == "FTM": prefixes = ["ftm.", "web.", "core."]
+            else: prefixes = ["core.", "web."]
+
+            filtered_code_blocks = [b for b in code_blocks if any(b['action'].startswith(p) for p in prefixes)]
+            code_list = [f"CODE_ACTION | Action: {b['action']} | Description: {b['description']} | Params: {list(b['parameters'].keys())}" for b in filtered_code_blocks]
+            
+            lego_registry = f"AVAILABLE BLOCKS FOR PROJECT {project_name}:\n" + "\n".join(db_list + code_list)
         except Exception as e:
             lego_registry = f"Registry fetch partial error: {e}"
         finally:
@@ -39,22 +64,29 @@ class Planner:
             try:
                 from app.engine.rag_engine import RAGEngine
                 engine = RAGEngine()
-                # Use query but only take sources/answer-context
-                res = engine.query(goal, top_n=3)
+                # Use project_name to filter RAG if possible, or just emphasize in query
+                search_query = f"[{project_name}] {goal}"
+                res = engine.query(search_query, top_n=5, retrieve_only=True)
                 context_parts = []
                 for ns in res["sources"]:
-                    context_parts.append(f"Source: {ns.node.metadata.get('file')}\n{ns.node.get_content()}")
+                    # Heuristic: only take relevant files
+                    fname = ns.node.metadata.get('file', '').lower()
+                    is_relevant = project_name.lower() in fname or "web.md" in fname or "core.md" in fname
+                    if is_relevant:
+                        context_parts.append(f"Source: {ns.node.metadata.get('file')}\n{ns.node.get_content()}")
                 relevant_snippets = "\n\n".join(context_parts)
             except Exception as e:
                 print(f"RAG Retrieval failed during precise planning: {e}")
 
         prompt = load_prompt("planner.md")\
+            .replace("{project_name}", project_name)\
             .replace("{goal}", goal)\
             .replace("{step_count}", str(step_count or "5"))\
             .replace("{knowledge_index}", "")\
             .replace("{relevant_snippets}", relevant_snippets)\
             .replace("{lego_registry}", lego_registry)\
-            .replace("{credentials_info}", credentials_info)
+            .replace("{credentials_info}", credentials_info)\
+            .replace("{config_map_info}", config_map_info)
         
         messages = [
             {"role": "system", "content": "You are a Senior QA Automation Architect. Help the user build a test case by selecting appropriate lego blocks or defining dynamic steps. Response MUST strictly follow the requested JSON format."},

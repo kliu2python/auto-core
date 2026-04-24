@@ -190,7 +190,7 @@ def register(u: str = Body(...), p: str = Body(...), g_ids: list = Body([]), db:
     return {"status": "success"}
 
 @router.post("/tasks")
-async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int = Body(...), credential_id: Optional[int] = Body(None), is_public: bool = Body(False), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int = Body(...), credential_id: Optional[int] = Body(None), config_map_id: Optional[int] = Body(None), is_public: bool = Body(False), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     # Authorization Check: Ensure user belongs to the group OR is admin
     user_group_ids = [g.id for g in current_user.groups]
     if current_user.role != "admin" and group_id not in user_group_ids:
@@ -207,6 +207,7 @@ async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int
         goal=goal, 
         group_id=group_id, 
         credential_id=credential_id,
+        config_map_id=config_map_id,
         creator_id=current_user.id, 
         status="planning", 
         is_public=is_public, 
@@ -216,7 +217,7 @@ async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int
     
     # 2. Asynchronously send to MQ for AI plan generation
     from app.engine.worker import generate_planning_task
-    generate_planning_task.delay(url, goal, task_id, generation_mode)
+    generate_planning_task.delay(url, goal, task_id, generation_mode, config_map_id)
     
     return {"status": "planning_dispatched", "task_id": task_id}
 
@@ -516,12 +517,13 @@ class GenerateRequest(BaseModel):
     history: Optional[List[Dict[str, str]]] = []
     url: Optional[str] = "http://10.160.13.190"
     group_id: Optional[int] = None
+    config_map_id: Optional[int] = None
 
 @router.post("/test-cases/generate")
 async def generate_steps(req: GenerateRequest):
     session_id = f"gen_{uuid.uuid4().hex[:8]}"
     from app.engine.worker import generate_test_case_task
-    generate_test_case_task.delay(req.prompt, req.history, session_id, req.url, req.group_id)
+    generate_test_case_task.delay(req.prompt, req.history, session_id, req.url, req.group_id, req.config_map_id)
     return {"session_id": session_id}
 
 @router.get("/test-cases/result/{session_id}")

@@ -154,7 +154,7 @@ class RAGEngine:
         else:
             self.build_index()
 
-    def query(self, query_str: str, top_n=3):
+    def query(self, query_str: str, top_n=3, retrieve_only=False):
         if not self.index: self.load_index()
         
         if not self._bm25_cache:
@@ -176,6 +176,10 @@ class RAGEngine:
         
         final_nodes = [NodeWithScore(node=n, score=1.0) for n in unique_parent_nodes.values()]
         if not final_nodes: return {"answer": "No relevant info found.", "sources": []}
+
+        if retrieve_only:
+            print("[*] Retrieve-only mode: Skipping reranking and generation.")
+            return {"answer": "N/A", "sources": final_nodes[:top_n]}
 
         print(f"[*] Reranking Phase: Using 397B...")
         try:

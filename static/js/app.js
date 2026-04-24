@@ -172,6 +172,9 @@ const UI = {
             viewport.innerHTML = `<div id="stepper-region"></div><div id="stage-region"></div>`;
             this.renderStepper();
             this.renderCurrentStage();
+            if (State.stage === 1 && !State.taskId) {
+                setTimeout(() => Onboarding.startTabTour('tab-mission-config'), 500);
+            }
         }
     },
     renderDashboardBase() {
@@ -280,6 +283,15 @@ const UI = {
                     });
                 };
                 
+                const loadConfigMaps = (gid) => {
+                    Auth.fetch('/config-maps').then(r=>r.json()).then(maps => {
+                        const sel = document.getElementById('configMapSelect');
+                        if(!sel) return;
+                        const filtered = maps.filter(m => m.group_id == gid);
+                        sel.innerHTML = '<option value="">-- No Config Map --</option>' + filtered.map(m => `<option value="${m.id}">${m.name} (${m.filename})</option>`).join('');
+                    });
+                };
+                
                 if (!isReview) {
                     Promise.all([Auth.fetch('/groups/list'), Auth.fetch('/user/profile')]).then(async ([gr, pr]) => {
                         const allGroups = await gr.json();
@@ -297,6 +309,7 @@ const UI = {
                                 } else {
                                     loadCreds(val);
                                 }
+                                loadConfigMaps(val);
                             };
 
                             handleGroupChange(gs.value, gs.options[gs.selectedIndex].text);
@@ -309,17 +322,22 @@ const UI = {
                 <div class="card form-card">
                     <h3>${isReview ? 'Mission Configuration' : 'Initialize Mission'}</h3>
                     ${!isReview ? `
-                    <div class="form-group">
+                    <div class="form-group-row">
                         <label>Target Group</label>
-                        <select id="groupSelect" style="width:100%"></select>
+                        <select id="groupSelect"></select>
                     </div>
-                    <div class="form-group">
+                    <div class="form-group-row">
                         <label>Group Credentials</label>
-                        <select id="credSelect" style="width:100%" onchange="MissionLogic.applyCredential(this)"></select>
+                        <select id="credSelect" onchange="MissionLogic.applyCredential(this)"></select>
+                    </div>
+                    <div class="form-group-row">
+                        <label>Config Map (Env Vars)</label>
+                        <select id="configMapSelect"></select>
                     </div>` : ''}
-                    <div class="form-group">
+                    <div class="form-group-row">
                         <label>Target URL</label>
-                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" style="width:100%" ${isReview ? 'disabled' : ''}>
+                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" ${isReview ? 'disabled' : ''}>
+                    </div>
                     <div class="form-group">
                         <label>Mission Goal</label>
                         <textarea id="goalInput" placeholder="Describe..." style="width:100%; height:120px" ${isReview ? 'readonly' : ''}>${isReview ? State.taskGoal : ''}</textarea>
@@ -462,11 +480,13 @@ const MissionLogic = {
     async createNewTask() {
         const mode = document.querySelector('input[name="genMode"]:checked').value;
         const credVal = document.getElementById('credSelect').value;
+        const configMapVal = document.getElementById('configMapSelect').value;
         const p = { 
             url: document.getElementById('urlInput').value, 
             goal: document.getElementById('goalInput').value, 
             group_id: parseInt(document.getElementById('groupSelect').value), 
             credential_id: credVal ? parseInt(credVal) : null,
+            config_map_id: configMapVal ? parseInt(configMapVal) : null,
             is_public: document.getElementById('publicToggle').checked, 
             enable_uiux: document.getElementById('uiuxToggle').checked,
             generation_mode: mode
@@ -745,8 +765,19 @@ const Onboarding = {
     ],
     tabTours: {
         'tab-task': [
-            { selector: '#mission-header', title: 'Create Mission', content: 'Enter a target URL and a clear goal (e.g., "Create a new user"). The AI will plan and execute the steps for you.' },
-            { selector: '#task-table-body', title: 'Mission History', content: 'Track current and past missions. You can view live streams or review completed execution timelines.' }
+            { selector: '.header-title-box', title: 'Mission Control', content: 'This is where you orchestrate end-to-end automation. You can start new missions or monitor existing ones.' },
+            { selector: '.btn-header', title: 'New Mission', content: 'Click here to initialize a new AI-powered task. You will define a target and a goal, and the AI will take care of the rest.' },
+            { selector: '#taskSearch', title: 'Quick Search', content: 'Find specific missions by goal or ID as your library grows.' },
+            { selector: '#task-table-body', title: 'Execution Log', content: 'Track real-time progress, review success rates, and access detailed reports for every mission.' }
+        ],
+        'tab-mission-config': [
+            { selector: '#groupSelect', title: 'Project Context', content: 'Select which project this mission belongs to. This helps the AI use the correct knowledge base and logic.' },
+            { selector: '#credSelect', title: 'Credentials', content: 'Pick a saved credential. The AI will use this to automatically log in and handle any 2FA/OTP requirements.' },
+            { selector: '#urlInput', title: 'Target Environment', content: 'Where should the AI run the test? Provide the base URL of your application.' },
+            { selector: '#goalInput', title: 'The Goal', content: 'Describe what you want to achieve in plain English (e.g., "Create a user named Admin-1 and verify the status").' },
+            { selector: 'input[name="genMode"]', title: 'AI Thinking Style', content: '"Fuzzy" is faster for simple UI tasks. "Precise" forces the AI to cross-reference the Knowledge Base for complex product logic.' },
+            { selector: '#uiuxToggle', title: 'Agentic Skill', content: 'Enable this to have the AI perform extra UI/UX checks and visual validation at every step.' },
+            { selector: '.btn-blue', title: 'Launch', content: 'Once ready, start the orchestration. You will see the AI plan its strategy before execution begins.' }
         ],
         'tab-knowledge': [
             { selector: '#kb-upload-zone', title: 'Knowledge Ingestion', content: 'Drag and drop PDF or Markdown files here. The system will index them to provide context-aware automation.' },
@@ -756,7 +787,15 @@ const Onboarding = {
             { selector: '#cred-table-container', title: 'Secrets Management', content: 'Safely store product login credentials. You can also link OTP email accounts for automated 2FA handling.' }
         ],
         'tab-cases': [
-            { selector: '#case-archive-list', title: 'Automation Scripts', content: 'A library of proven automation flows. You can run them directly in the background or view their generated Python code.' }
+            { selector: '#tab-cases .header-nav-tabs', title: 'Library Management', content: 'Switch between your mission history and the Lego-based Craft Space.' }
+        ],
+        'tab-craft': [
+            { selector: '#registry-list', title: 'Component Registry', content: 'Select basic blocks, meta-cases, or tools. Filter them by the global project selector at the top.' },
+            { selector: '#composed-canvas', title: 'Assembly Canvas', content: 'Drag or click items to add them here. Each step has move/delete controls and parameter chips.' },
+            { selector: '.step-btn', title: 'Parameter Tuning', content: 'Click "EDIT" on any step to open a popup where you can configure values or bind secrets from the Vault.' },
+            { selector: '#flow-overview', title: 'Execution Map', content: 'Visualize your entire test flow in this high-level summary view.' },
+            { selector: '.ai-builder-panel', title: 'AI Test Architect', content: 'Ask the AI to build complex flows for you. It understands your project context and automatically links the right components.' },
+            { selector: '.assembly-actions', title: 'Finalize', content: 'Clear your progress or save the entire composition back to the library as a new Meta Lego.' }
         ]
     },
     currentIndex: 0,
@@ -798,40 +837,55 @@ const Onboarding = {
     showStep() {
         const step = this.currentTabSteps[this.currentIndex];
         const el = document.querySelector(step.selector);
-        if (!el || el.offsetParent === null) { 
+        if (!el || el.offsetParent === null) {
             if (this.currentIndex < this.currentTabSteps.length - 1) { this.currentIndex++; this.showStep(); }
             else { this.end(); }
             return;
         }
 
-        const rect = el.getBoundingClientRect();
-        this.highlight.style.top = `${rect.top - 5}px`;
-        this.highlight.style.left = `${rect.left - 5}px`;
-        this.highlight.style.width = `${rect.width + 10}px`;
-        this.highlight.style.height = `${rect.height + 10}px`;
+        // Force scroll into view to ensure coordinates are relative to current viewport
+        el.scrollIntoView({ behavior: 'instant', block: 'center' });
 
-        let popTop = rect.bottom + 15; let popLeft = rect.left;
-        if (popTop + 200 > window.innerHeight) popTop = rect.top - 215;
-        if (popLeft + 320 > window.innerWidth) popLeft = Math.max(20, window.innerWidth - 340);
+        setTimeout(() => {
+            const rect = el.getBoundingClientRect();
+            this.highlight.style.top = `${rect.top - 5}px`;
+            this.highlight.style.left = `${rect.left - 5}px`;
+            this.highlight.style.width = `${rect.width + 10}px`;
+            this.highlight.style.height = `${rect.height + 10}px`;
 
-        this.popup.style.top = `${popTop}px`; this.popup.style.left = `${popLeft}px`;
-        this.popup.innerHTML = `
-            <h3><i data-lucide="sparkles" style="width:18px; color:var(--primary)"></i> ${step.title}</h3>
-            <p>${step.content}</p>
-            <div class="tour-actions">
-                <div class="tour-footer">
-                    <button class="tour-btn tour-btn-text" onclick="Onboarding.neverShow()">Never show</button>
-                    <button class="tour-btn tour-btn-text" onclick="Onboarding.dismiss()">Dismiss All</button>
-                    ${this.currentIndex > 0 ? '<button class="tour-btn" onclick="Onboarding.prev()">Prev</button>' : ''}
-                    <button class="tour-btn tour-btn-primary" onclick="Onboarding.next()">
-                        ${this.currentIndex === this.currentTabSteps.length - 1 ? 'Got it' : 'Next'}
-                    </button>
-                </div>
-            </div>`;
-        lucide.createIcons({ props: { query: '.tour-popup' } });
-        this.highlight.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            let popTop = rect.bottom + 15;
+            let popLeft = rect.left;
+
+            // Flip popup to top if it would go off bottom
+            if (popTop + 250 > window.innerHeight) {
+                popTop = rect.top - 260;
+            }
+            // Ensure popTop is at least 10px from top
+            popTop = Math.max(10, popTop);
+
+            // Ensure horizontal bounds
+            if (popLeft + 380 > window.innerWidth) {
+                popLeft = Math.max(10, window.innerWidth - 400);
+            }
+
+            this.popup.style.top = `${popTop}px`;
+            this.popup.style.left = `${popLeft}px`;
+            this.popup.innerHTML = `
+                <h3><i data-lucide="sparkles" style="width:18px; color:var(--primary)"></i> ${step.title}</h3>
+                <p>${step.content}</p>
+                <div class="tour-actions">
+                    <div class="tour-footer">
+                        <button class="tour-btn tour-btn-text" onclick="Onboarding.neverShow()">Never show</button>
+                        <button class="tour-btn tour-btn-text" onclick="Onboarding.dismiss()">Dismiss All</button>
+                        ${this.currentIndex > 0 ? '<button class="tour-btn" onclick="Onboarding.prev()">Prev</button>' : ''}
+                        <button class="tour-btn tour-btn-primary" onclick="Onboarding.next()">
+                            ${this.currentIndex === this.currentTabSteps.length - 1 ? 'Got it' : 'Next'}
+                        </button>
+                    </div>
+                </div>`;
+            lucide.createIcons({ props: { query: '.tour-popup' } });
+        }, 100); // Small delay to wait for scroll to settle
     },
-
     next() {
         if (this.currentIndex < this.currentTabSteps.length - 1) { this.currentIndex++; this.showStep(); }
         else { this.end(); }
@@ -1013,8 +1067,9 @@ document.querySelectorAll('.side-btn').forEach(btn => {
         btn.classList.add('active');
         const target = (t === 'tab-task') ? document.getElementById('mission-viewport') : document.getElementById(t);
         if (target) target.classList.add('active');
-        if (t === 'tab-task') { Generator.load(); }
+        if (t === 'tab-task') { Generator.load(); Onboarding.startTabTour('tab-task'); }
         else if (t === 'tab-cases') { CaseArchive.load(); }
+
         else if (t === 'tab-knowledge') { ConfigMap.load(); }
         else if (t === 'tab-credentials') { CredentialsVault.load(); Onboarding.startTabTour('tab-credentials'); }
         else if (t === 'tab-community') CommunityCenter.load();
@@ -1068,6 +1123,9 @@ const CaseArchive = {
         });
         await this.list();
         this.render();
+        if (v === 'legos') {
+            setTimeout(() => Onboarding.startTabTour('tab-craft'), 500);
+        }
     },
     async list() {
         try {

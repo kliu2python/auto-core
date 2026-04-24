@@ -28,9 +28,14 @@ class FgtWebService:
         self.driver = driver
 
     async def login(self, request: FgtWebLoginRequest) -> ActionResponse:
-        logger.info(f"Logging in to FortiGate: {request.host}")
+        host = request.host
+        if "://" in host:
+            host = host.split("://")[-1]
+        
+        url = f"http://{host}/login"
+        logger.info(f"Logging in to FortiGate: {url}")
         try:
-            await self.driver.navigate(f"https://{request.host}/login")
+            await self.driver.navigate(url)
             await self.driver.type(self.LOCATORS["username_field"], request.username)
             await self.driver.type(self.LOCATORS["password_field"], request.password)
             await self.driver.click(self.LOCATORS["login_button"])

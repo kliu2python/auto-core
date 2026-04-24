@@ -249,7 +249,25 @@ tr:hover td { background: #fcfcfc; }
 
 /* Form Layout Helpers */
 .form-group { margin-bottom: 20px; }
-.form-group label { 
+.form-group-row {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 16px;
+}
+.form-group-row label {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    min-width: 140px;
+    flex-shrink: 0;
+    margin: 0;
+}
+.form-group-row input, .form-group-row select {
+    flex: 1;
+}
+.form-group label {
+ 
     display: block; 
     font-size: 12px; 
     font-weight: 700; 

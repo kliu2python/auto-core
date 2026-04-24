@@ -13,7 +13,7 @@ logger = logging.getLogger("Worker")
 logger.setLevel(logging.INFO)
 
 @celery_app.task(name="generate_planning_task")
-def generate_planning_task(url, goal, task_id, generation_mode="fuzzy"):
+def generate_planning_task(url, goal, task_id, generation_mode="fuzzy", config_map_id=None):
     # Set context for the current Worker thread
     token = task_id_var.set(task_id)
     logger.info(f"Consuming planning task. Mode: {generation_mode}")
@@ -23,6 +23,7 @@ def generate_planning_task(url, goal, task_id, generation_mode="fuzzy"):
             db = SessionLocal()
             task = db.query(Task).filter(Task.id == task_id).first()
             credentials = None
+            group_id = task.group_id if task else None
             if task and task.credential:
                 credentials = {
                     "u": task.credential.username,
@@ -30,7 +31,7 @@ def generate_planning_task(url, goal, task_id, generation_mode="fuzzy"):
                 }
             db.close()
 
-            plan = await Planner.generate(url, goal, generation_mode=generation_mode, credentials=credentials)
+            plan = await Planner.generate(url, goal, generation_mode=generation_mode, credentials=credentials, group_id=group_id, config_map_id=config_map_id)
             plan_json = json.dumps(plan.model_dump())
             
             db = SessionLocal()
@@ -112,10 +113,10 @@ def query_knowledge_task(query, session_id):
         redis_client.set(f"kb:session:{session_id}", json.dumps(error_data), ex=3600)
 
 @celery_app.task(name="generate_test_case_task")
-def generate_test_case_task(prompt, history, session_id, url="http://10.160.13.190", group_id=None):
+def generate_test_case_task(prompt, history, session_id, url="http://10.160.13.190", group_id=None, config_map_id=None):
     async def run_gen():
         try:
-            plan = await Planner.generate(url=url, goal=prompt, history=history, group_id=group_id)
+            plan = await Planner.generate(url=url, goal=prompt, history=history, group_id=group_id, config_map_id=config_map_id)
             result = {
                 "status": "completed",
                 "test_case_name": plan.test_case_name,

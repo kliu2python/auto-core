@@ -36,6 +36,11 @@ class StreamingSupervisor:
     async def _trigger_uiux_analysis(self, driver: PlaywrightDriver, action_desc: str, img_bytes: Optional[bytes] = None, language: str = "English"):
         try:
             url = await driver.get_url()
+            # Guard: Skip if it's a browser error page
+            if "chrome-error://" in url or "about:blank" in url:
+                logger.info(f"[{self.task_id}] UI/UX scan skipped: Browser is on an error/blank page ({url})")
+                return
+
             if img_bytes is None:
                 img_bytes = await driver.get_screenshot()
             task = asyncio.create_task(self.uiux_evaluator.analyze(img_bytes, action_desc, url, language))
@@ -69,6 +74,38 @@ class StreamingSupervisor:
         except Exception as e:
             logger.error(f"Asset saving failed: {e}")
 
+    async def _handle_browser_interstitials(self, driver: PlaywrightDriver, original_url: str):
+        """Bypasses browser-level warnings (HTTPS cert, etc) and handles protocol fallback."""
+        try:
+            curr_url = await driver.get_url()
+            # 1. Chrome Error / Protocol Fallback
+            if "chrome-error://" in curr_url:
+                if original_url.startswith("https://"):
+                    fallback_url = original_url.replace("https://", "http://")
+                    logger.info(f"[{self.task_id}] HTTPS blocked. Falling back to HTTP: {fallback_url}")
+                    await driver.navigate(fallback_url)
+                    return True
+            
+            # 2. Security Interstitial (The 'Your connection is not private' page)
+            # We check the snapshot for 'Advanced' and 'Proceed' buttons
+            snapshot = await driver.run_cmd("snapshot")
+            if "Advanced" in snapshot and ("Proceed" in snapshot or "unsafe" in snapshot):
+                logger.info(f"[{self.task_id}] Detected security interstitial. Attempting bypass...")
+                try:
+                    await driver.run_cmd("click text='Advanced'")
+                    await asyncio.sleep(1)
+                    # The link text is usually 'Proceed to [host] (unsafe)'
+                    await driver.run_cmd("click text*='Proceed'")
+                    await asyncio.sleep(2)
+                    return True
+                except Exception as e:
+                    logger.warning(f"[{self.task_id}] Failed to click bypass buttons: {e}")
+            
+            return False
+        except Exception as e:
+            logger.error(f"[{self.task_id}] Error in interstitial handler: {e}")
+            return False
+
     async def run_execution(self, url: str, goal: str, plan: Any, group_id: Optional[int] = None, email_creds: Optional[Dict[str, str]] = None, enable_uiux: bool = True, language: str = "English"):
         logger.info(f"[{self.task_id}] Orchestrating mission: {goal}")
         self.metadata.update({"url": url, "goal": goal, "group_id": group_id, "start_at": datetime.utcnow().isoformat()})
@@ -93,6 +130,9 @@ class StreamingSupervisor:
             
             driver.reset_timer()
             await driver.navigate(url)
+            
+            # HARNESS FIX: Auto-bypass security warnings or fallback to HTTP
+            await self._handle_browser_interstitials(driver, url)
 
             # PHASE 1: Plan Execution
             plan_steps = []
