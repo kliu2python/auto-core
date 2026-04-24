@@ -5,9 +5,43 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AUTO CORE | End-to-End Automation Agent</title>
     <link rel="icon" type="image/x-icon" href="/static/img/ai_automation.ico">
-    <link rel="stylesheet" href="/static/css/style.css?v=20260423_v2">
+    <link rel="stylesheet" href="/static/css/style.css?v=20260423_v3">
     <!-- Lucide Icons for clean look -->
     <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        .assembly-step { height: 60px !important; min-height: 60px !important; border-radius: 8px !important; align-items: center !important; margin-bottom: 8px !important; }
+        .step-sidebar { width: 100px !important; flex-direction: row !important; height: 100% !important; padding: 0 10px !important; gap: 6px !important; }
+        .step-num { width: 26px !important; height: 26px !important; min-width: 26px !important; font-size: 13px !important; margin: 0 !important; border-radius: 6px !important; }
+        .step-action-desc { display: block !important; font-size: 10px !important; opacity: 0.7 !important; margin-top: 1px !important; }
+        .step-header { min-width: 150px !important; }
+        .step-btn { height: 32px !important; padding: 0 12px !important; font-size: 10px !important; }
+        .step-actions { min-width: 150px !important; }
+        .step-content { padding: 0 16px !important; gap: 15px !important; }
+
+        .step-actions { opacity: 1 !important; visibility: visible !important; display: flex !important; }
+        .step-btn {
+            padding: 8px 14px !important;
+            color: #ffffff !important;
+            background-color: #0070f3 !important;
+            border: 2px solid #0056b3 !important;
+            border-radius: 6px !important;
+            cursor: pointer !important;
+            display: flex !important;
+            align-items: center !important;
+            gap: 6px !important;
+            font-size: 11px !important;
+            font-weight: 900 !important;
+            opacity: 1 !important;
+            visibility: visible !important;
+        }
+        .step-btn i { width: 14px; height: 14px; stroke-width: 3px; color: white !important; }
+        .step-btn.delete { 
+            background-color: #ef4444 !important;
+            border-color: #b91c1c !important;
+        }
+        .step-btn:hover { background-color: #0056b3 !important; transform: scale(1.05); }
+        .step-btn.delete:hover { background-color: #b91c1c !important; }
+    </style>
     <script>
         if (!localStorage.getItem('token')) {
             window.location.href = "/static/login.html";

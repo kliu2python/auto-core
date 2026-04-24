@@ -515,12 +515,13 @@ class GenerateRequest(BaseModel):
     prompt: str
     history: Optional[List[Dict[str, str]]] = []
     url: Optional[str] = "http://10.160.13.190"
+    group_id: Optional[int] = None
 
 @router.post("/test-cases/generate")
 async def generate_steps(req: GenerateRequest):
     session_id = f"gen_{uuid.uuid4().hex[:8]}"
     from app.engine.worker import generate_test_case_task
-    generate_test_case_task.delay(req.prompt, req.history, session_id, req.url)
+    generate_test_case_task.delay(req.prompt, req.history, session_id, req.url, req.group_id)
     return {"session_id": session_id}
 
 @router.get("/test-cases/result/{session_id}")

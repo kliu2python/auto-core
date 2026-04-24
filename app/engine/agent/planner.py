@@ -6,7 +6,7 @@ from .base import AgentState
 
 class Planner:
     @staticmethod
-    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", credentials: Optional[dict] = None, history: Optional[List[Dict[str, str]]] = None) -> StrategicPlan:
+    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", credentials: Optional[dict] = None, history: Optional[List[Dict[str, str]]] = None, group_id: Optional[int] = None) -> StrategicPlan:
         relevant_snippets = ""
         lego_registry = ""
         credentials_info = "None provided."
@@ -18,7 +18,10 @@ class Planner:
         from app.core.database import SessionLocal, MetaTestCase, ComposedTestCase
         db = SessionLocal()
         try:
-            db_legos = db.query(ComposedTestCase).filter(ComposedTestCase.tags.contains("meta")).all()
+            query = db.query(ComposedTestCase).filter(ComposedTestCase.tags.contains("meta"))
+            if group_id:
+                query = query.filter(ComposedTestCase.group_id == group_id)
+            db_legos = query.all()
             db_list = [f"DB_BLOCK | ID: {l.id} | Name: {l.name} | Goal: {l.goal}" for l in db_legos]
             
             # 2. Fetch Code-defined Actions from Registry

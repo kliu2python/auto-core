@@ -112,10 +112,10 @@ def query_knowledge_task(query, session_id):
         redis_client.set(f"kb:session:{session_id}", json.dumps(error_data), ex=3600)
 
 @celery_app.task(name="generate_test_case_task")
-def generate_test_case_task(prompt, history, session_id, url="http://10.160.13.190"):
+def generate_test_case_task(prompt, history, session_id, url="http://10.160.13.190", group_id=None):
     async def run_gen():
         try:
-            plan = await Planner.generate(url=url, goal=prompt, history=history)
+            plan = await Planner.generate(url=url, goal=prompt, history=history, group_id=group_id)
             result = {
                 "status": "completed",
                 "test_case_name": plan.test_case_name,

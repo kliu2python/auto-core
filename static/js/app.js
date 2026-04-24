@@ -1047,6 +1047,10 @@ const CaseArchive = {
                     <button class="tab-link ${this.view === 'missions' ? 'active' : ''}" onclick="CaseArchive.switchView('missions')">Test Cases</button>
                     <button class="tab-link ${this.view === 'legos' ? 'active' : ''}" onclick="CaseArchive.switchView('legos')">Craft Space</button>
                 </div>
+                <div class="header-actions" style="margin-left: auto; display: flex; align-items: center; gap: 12px;">
+                    <span style="font-size: 12px; font-weight: 700; color: var(--text-secondary)">PROJECT:</span>
+                    <select id="global-filter-project" class="btn-outline btn-sm" style="min-width: 160px;" onchange="CaseArchive.setFilter('project', this.value)"></select>
+                </div>
             </div>
             <div id="library-main-content"></div>`;
 
@@ -1098,7 +1102,6 @@ const CaseArchive = {
             <div class="filter-bar">
                 <div class="filter-group">
                     <input type="text" id="case-search" placeholder="Search name..." class="btn-outline btn-sm" value="${this.filters.search}" oninput="CaseArchive.setFilter('search', this.value)">
-                    <select id="filter-project" class="btn-outline btn-sm" onchange="CaseArchive.setFilter('project', this.value)"></select>
                 </div>
                 <div class="pagination-controls" style="margin-left:auto; display:flex; align-items:center; gap:12px">
                     <button class="btn btn-outline btn-sm" onclick="CaseArchive.prevPage()"><i data-lucide="chevron-left"></i></button>
@@ -1160,8 +1163,13 @@ const CaseArchive = {
                     <div id="skills-area" class="active-skills-bar">
                          ${State.activeSkills.length ? State.activeSkills.map(s => `<div class="skill-chip active"><i data-lucide="zap"></i> ${s}</div>`).join('') : '<span style="font-size:12px; color:var(--text-muted)">No active agentic skills. Add from Tool tab.</span>'}
                     </div>
-                    <div id="composed-canvas" class="assembly-line" style="flex:1; overflow-y:auto; padding:20px;">
-                        <!-- Steps rendered here -->
+                    <div class="canvas-main-wrapper" style="display: flex; flex: 1; overflow: hidden;">
+                        <div id="composed-canvas" class="assembly-line" style="flex:1; overflow-y:auto; padding:20px;">
+                            <!-- Steps rendered here -->
+                        </div>
+                        <aside id="flow-overview" class="flow-overview-panel">
+                            <!-- Flow summary here -->
+                        </aside>
                     </div>
                 </main>
 
@@ -1239,6 +1247,7 @@ const CaseArchive = {
         
         let html = '';
         const q = query.toLowerCase();
+        const selectedProject = this.filters.project;
 
         if (State.browserTab === 'test') {
             const basic = (State.registry || []).filter(b => (b.name||"").toLowerCase().includes(q)).map(b => `
@@ -1247,9 +1256,13 @@ const CaseArchive = {
                     <div class="comp-tags">${(b.tags || []).map(t => `<span class="tag-badge min">${t}</span>`).join('')}</div>
                 </div>`);
             
-            const meta = (State.metaCases || []).filter(c => c.name.toLowerCase().includes(q)).map(c => `
-                <div class="comp-item" style="border-left-color:var(--primary)" onclick="CaseArchive.addMetaCaseToCanvas('${c.id}')">
-                    <div class="comp-name"><i data-lucide="layers" style="width:12px; margin-right:4px"></i>${c.name}</div>
+            const meta = (State.metaCases || []).filter(c => {
+                const matchSearch = c.name.toLowerCase().includes(q);
+                const matchProject = !selectedProject || c.group_name === selectedProject;
+                return matchSearch && matchProject;
+            }).map(c => `
+                <div class="comp-item tool" onclick="CaseArchive.addMetaCaseToCanvas('${c.id}')">
+                    <div class="comp-name"><i data-lucide="layers" style="width:12px; height:12px; margin-right:4px"></i>${c.name}</div>
                     <div class="comp-tags"><span class="tag-badge min" style="background:var(--primary); color:white">META</span></div>
                 </div>`);
                 
@@ -1262,19 +1275,23 @@ const CaseArchive = {
             
             html = tools.map(t => `
                 <div class="comp-item tool" onclick="CaseArchive.toggleSkill('${t.name}', '${t.icon}')">
-                    <div class="comp-name"><i data-lucide="${t.icon}" style="width:12px; margin-right:4px"></i>${t.name}</div>
+                    <div class="comp-name"><i data-lucide="${t.icon}" style="width:12px; height:12px; margin-right:4px"></i>${t.name}</div>
                     <div class="comp-desc" style="font-size:11px; color:var(--text-muted)">${t.desc}</div>
                 </div>`).join('');
         } else if (State.browserTab === 'cred') {
-            const filtered = (State.credentials || []).filter(c => c.name.toLowerCase().includes(q) || c.username.toLowerCase().includes(q));
+            const filtered = (State.credentials || []).filter(c => {
+                const matchSearch = c.name.toLowerCase().includes(q) || c.username.toLowerCase().includes(q);
+                const matchProject = !selectedProject || c.group === selectedProject;
+                return matchSearch && matchProject;
+            });
             html = filtered.map(c => `
                 <div class="comp-item cred" onclick="CaseArchive.injectCredential('${c.id}')">
-                    <div class="comp-name"><i data-lucide="key" style="width:12px; margin-right:4px"></i>${c.name}</div>
+                    <div class="comp-name"><i data-lucide="key" style="width:12px; height:12px; margin-right:4px"></i>${c.name}</div>
                     <div class="comp-desc" style="font-size:11px; color:var(--text-muted)">${c.username}</div>
                 </div>`).join('');
         }
         
-        list.innerHTML = html || '<div style="padding:20px; text-align:center; color:var(--text-muted)">No items found.</div>';
+        list.innerHTML = html || '<div style="padding:20px; text-align:center; color:var(--text-muted); font-size:12px">No items found.</div>';
         lucide.createIcons({ props: { query: '#registry-list' } });
     },
 
@@ -1521,34 +1538,129 @@ const CaseArchive = {
         if (State.composedSteps.length === 0) {
             canvas.innerHTML = '<div class="empty-state"><i data-lucide="layout"></i><p>Select components or ask AI to build a flow.</p></div>';
             lucide.createIcons({ props: { query: '#composed-canvas' } });
+            this.renderFlowOverview(); // Call even when empty
             return;
         }
 
         canvas.innerHTML = State.composedSteps.map((s, idx) => `
             <div class="assembly-step">
                 <div class="step-sidebar">
-                    <button onclick="window.CaseArchive.moveStep(${idx}, -1)" ${idx===0?'disabled':''}><i data-lucide="chevron-up"></i></button>
+                    <button onclick="window.CaseArchive.moveStep(${idx}, -1)" ${idx===0?'disabled':''} title="Move Up"><i data-lucide="chevron-up"></i></button>
                     <div class="step-num">${idx + 1}</div>
-                    <button onclick="window.CaseArchive.moveStep(${idx}, 1)" ${idx===State.composedSteps.length-1?'disabled':''}><i data-lucide="chevron-down"></i></button>
+                    <button onclick="window.CaseArchive.moveStep(${idx}, 1)" ${idx===State.composedSteps.length-1?'disabled':''} title="Move Down"><i data-lucide="chevron-down"></i></button>
                 </div>
-                <div class="step-content">
-                    <div class="step-header">
-                        <span class="step-action-name">${s.action || s.action_name || 'Dynamic Action'}</span>
+                <div class="step-main-body" style="display: flex; flex: 1; align-items: center; overflow: hidden;">
+                    <div class="step-content">
+                        <div class="step-header">
+                            <span class="step-action-name">${s.action || s.action_name || 'Dynamic Action'}</span>
+                            <span class="step-action-desc">${s.thought || 'Logic Block'}</span>
+                        </div>
+                        <div class="step-params-summary">
+                            ${this.renderParamsSummary(s)}
+                        </div>
                     </div>
-                    <div class="step-params-grid">
-                        ${this.renderParamsUI(s)}
-                    </div>
-                    <div class="step-actions">
-                        <button class="step-delete" onclick="window.CaseArchive.removeStep(${s.id})" title="Remove"><i data-lucide="trash-2"></i></button>
+                    <div class="step-actions" style="opacity: 1 !important; visibility: visible !important; display: flex !important;">
+                        <button class="step-btn" onclick="window.CaseArchive.openStepConfig(${s.id})" title="Configure Parameters">
+                            <i data-lucide="settings"></i> <span>EDIT</span>
+                        </button>
+                        <button class="step-btn delete" onclick="window.CaseArchive.removeStep(${s.id})" title="Delete Step">
+                            <i data-lucide="trash-2"></i> <span>DEL</span>
+                        </button>
                     </div>
                 </div>
             </div>`).join('');
             
         lucide.createIcons({ props: { query: '#composed-canvas' } });
+        this.renderFlowOverview();
+    },
+
+    renderFlowOverview() {
+        const overview = document.getElementById('flow-overview');
+        if (!overview) return;
+
+        if (State.composedSteps.length === 0) {
+            overview.innerHTML = '<div style="color:var(--text-muted); font-size:11px; text-align:center; padding-top:20px">Empty flow</div>';
+            return;
+        }
+
+        // Aggregate consecutive identical actions if any, or just show summary
+        const flowItems = State.composedSteps.map(s => {
+            let name = s.action || 'Action';
+            if (name.includes('.')) name = name.split('.').pop();
+            return name;
+        });
+
+        overview.innerHTML = flowItems.map((name, idx) => `
+            <div class="overview-node" title="${name}">${name}</div>
+            ${idx < flowItems.length - 1 ? '<div class="overview-arrow"><i data-lucide="chevron-down"></i></div>' : ''}
+        `).join('');
+
+        lucide.createIcons({ props: { query: '#flow-overview' } });
+    },
+
+    renderParamsSummary(step) {
+        const block = (State.registry || []).find(b => b.name === step.action);
+        const schemaKeys = (block && block.steps && block.steps.parameters) ? Object.keys(block.steps.parameters) : [];
+        const currentKeys = Object.keys(step.params || {});
+        const allKeys = Array.from(new Set([...schemaKeys, ...currentKeys]));
+
+        if (allKeys.length === 0) return '<span style="color:var(--text-muted); font-size:11px">No parameters</span>';
+        
+        return allKeys.slice(0, 5).map(k => {
+            const val = step.params ? String(step.params[k] || '') : '';
+            const isFilled = val.length > 0;
+            const isInjected = val.includes('{{') && val.includes('}}');
+            
+            let displayVal = val;
+            if (!isFilled) displayVal = 'unset';
+            else if (displayVal.length > 12) displayVal = displayVal.substring(0, 10) + '...';
+
+            return `<div class="param-chip ${isInjected ? 'injected' : (isFilled ? 'filled' : 'empty')}" title="${k}: ${val || 'Not set'}">
+                <b>${k}</b>: ${displayVal}
+            </div>`;
+        }).join('') + (allKeys.length > 5 ? `<div class="param-chip">+${allKeys.length - 5} more</div>` : '');
+    },
+
+    openStepConfig(id) {
+        const step = State.composedSteps.find(s => s.id === id);
+        if (!step) return;
+
+        const block = (State.registry || []).find(b => b.name === step.action);
+        const paramKeys = (block && block.steps && block.steps.parameters) ? Object.keys(block.steps.parameters) : Object.keys(step.params || {});
+
+        const content = `
+            <div class="step-config-panel">
+                <div class="config-header">
+                    <h3>Configure: ${step.action}</h3>
+                    <button class="btn btn-outline btn-xs" onclick="UI.closeModal()"><i data-lucide="x"></i></button>
+                </div>
+                <div class="config-grid">
+                    ${paramKeys.map(p => `
+                        <div class="config-row">
+                            <label>${p}</label>
+                            <div class="config-input-group">
+                                <input type="text" id="cfg-val-${p}" value="${step.params[p] || ''}" 
+                                       placeholder="Enter value..."
+                                       oninput="window.CaseArchive.updateParam(${step.id}, '${p}', this.value)">
+                                <select onchange="window.CaseArchive.bindSource(${step.id}, '${p}', this.value); document.getElementById('cfg-val-${p}').value = State.composedSteps.find(s=>s.id===${step.id}).params['${p}']">
+                                    <option value="">Static</option>
+                                    <option value="cred" ${String(step.params[p]).includes('{{') ? 'selected' : ''}>Vault</option>
+                                </select>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+                <div style="margin-top: 24px; display: flex; justify-content: flex-end;">
+                    <button class="btn btn-blue" onclick="UI.closeModal(); window.CaseArchive.renderComposedCanvas();">Done</button>
+                </div>
+            </div>
+        `;
+        UI.modal(content);
+        lucide.createIcons({ props: { query: '.step-config-panel' } });
     },
 
     renderParamsUI(step) {
-        // Fallback for blocks not in registry but have params (like auto-filled ones)
+        // Keeping this for compatibility with logic editor if needed, but Craft Space now uses openStepConfig
         const block = (State.registry || []).find(b => b.name === step.action);
         const params = (block && block.steps && block.steps.parameters) ? Object.keys(block.steps.parameters) : Object.keys(step.params || {});
         
@@ -1559,11 +1671,6 @@ const CaseArchive = {
                     <div class="input-with-source">
                         <input type="text" value="${step.params[p] || ''}" 
                                onchange="window.CaseArchive.updateParam(${step.id}, '${p}', this.value)">
-                        <select class="source-picker" onchange="window.CaseArchive.bindSource(${step.id}, '${p}', this.value)">
-                            <option value="">Static</option>
-                            <option value="config">Config</option>
-                            <option value="cred">Cred</option>
-                        </select>
                     </div>
                 </div>`;
         }).join('');
@@ -1605,16 +1712,17 @@ const CaseArchive = {
         input.value = '';
         
         UI.toast('AI Architect analyzing...', 'info');
+        const selectedProject = State.allProjects ? State.allProjects.find(p => p.name === this.filters.project) : null;
         try {
-            const res = await Auth.fetch('/test-cases/generate', { 
-                method: 'POST', 
-                body: JSON.stringify({ 
+            const res = await Auth.fetch('/test-cases/generate', {
+                method: 'POST',
+                body: JSON.stringify({
                     prompt,
-                    history: State.aiChatHistory.slice(0, -1)
-                }) 
+                    history: State.aiChatHistory.slice(0, -1),
+                    group_id: selectedProject ? selectedProject.id : null
+                })
             });
             const { session_id } = await res.json();
-
             // Polling mechanism
             const poll = async () => {
                 try {
@@ -1652,12 +1760,18 @@ const CaseArchive = {
 
     async loadFilterOptions() {
         const projects = await (await Auth.fetch('/projects')).json();
-        const pSel = document.getElementById('filter-project');
+        State.allProjects = projects; // Cache projects
+        const pSel = document.getElementById('global-filter-project');
         if (pSel) {
             pSel.innerHTML = '<option value="">All Projects</option>' + projects.map(p => `<option value="${p.name}" ${this.filters.project===p.name?'selected':''}>${p.name}</option>`).join('');
         }
     },
-    setFilter(k, v) { this.filters[k] = v; this.page = 1; this.render(); },
+    setFilter(k, v) { 
+        this.filters[k] = v; 
+        this.page = 1; 
+        this.render(); 
+        if (this.view === 'legos') this.renderRegistryList(document.getElementById('browser-search-input')?.value || '');
+    },
     nextPage() { this.page++; this.render(); },
     prevPage() { if (this.page > 1) { this.page--; this.render(); } },
 
