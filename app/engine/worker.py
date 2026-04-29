@@ -23,15 +23,26 @@ def generate_planning_task(url, goal, task_id, generation_mode="fuzzy", config_m
             db = SessionLocal()
             task = db.query(Task).filter(Task.id == task_id).first()
             credentials = None
+            history = None
             group_id = task.group_id if task else None
-            if task and task.credential:
-                credentials = {
-                    "u": task.credential.username,
-                    "p": task.credential.password
-                }
+            platform = task.platform if task else "web"
+            
+            if task:
+                if task.credential:
+                    credentials = {
+                        "u": task.credential.username,
+                        "p": task.credential.password
+                    }
+                
+                # Fetch recent execution history for context (especially important for replan)
+                from app.core.database import TestCaseHistory
+                recent_logs = db.query(TestCaseHistory).filter(TestCaseHistory.case_id == task_id).order_by(TestCaseHistory.created_at.desc()).limit(3).all()
+                if recent_logs:
+                    history = [{"role": "assistant" if "AI" in h.change_summary else "user", "content": h.change_summary} for h in recent_logs]
+
             db.close()
 
-            plan = await Planner.generate(url, goal, generation_mode=generation_mode, credentials=credentials, group_id=group_id, config_map_id=config_map_id)
+            plan = await Planner.generate(url, goal, generation_mode=generation_mode, platform=platform, credentials=credentials, group_id=group_id, config_map_id=config_map_id, history=history)
             plan_json = json.dumps(plan.model_dump())
             
             db = SessionLocal()
@@ -113,10 +124,10 @@ def query_knowledge_task(query, session_id):
         redis_client.set(f"kb:session:{session_id}", json.dumps(error_data), ex=3600)
 
 @celery_app.task(name="generate_test_case_task")
-def generate_test_case_task(prompt, history, session_id, url="http://10.160.13.190", group_id=None, config_map_id=None):
+def generate_test_case_task(prompt, history, session_id, url="http://10.160.13.190", group_id=None, config_map_id=None, platform="web"):
     async def run_gen():
         try:
-            plan = await Planner.generate(url=url, goal=prompt, history=history, group_id=group_id, config_map_id=config_map_id)
+            plan = await Planner.generate(url=url, goal=prompt, history=history, group_id=group_id, config_map_id=config_map_id, platform=platform)
             result = {
                 "status": "completed",
                 "test_case_name": plan.test_case_name,
@@ -231,6 +242,8 @@ def execute_automation_task(task_id):
     url = task.url
     goal = task.goal
     group_id = task.group_id
+    platform = task.platform
+    platform_config = task.platform_config
     plan_data = json.loads(task.plan) if task.plan else None
     db.close()
 
@@ -260,6 +273,8 @@ def execute_automation_task(task_id):
             task = db.query(Task).filter(Task.id == task_id).first()
             if task:
                 enable_uiux = task.enable_uiux
+                platform = task.platform
+                platform_config = task.platform_config
                 if task.credential:
                     # Prepare credentials for supervisor
                     email_creds = {
@@ -275,8 +290,17 @@ def execute_automation_task(task_id):
             db.close()
 
         try:
-            logger.info(f"Entering container orchestration loop. UIUX Verification: {enable_uiux}")
-            await supervisor.run_execution(url=url, goal=goal, plan=plan_data, group_id=group_id, email_creds=email_creds, enable_uiux=enable_uiux)
+            logger.info(f"Entering orchestration loop ({platform}). UIUX Verification: {enable_uiux}")
+            await supervisor.run_execution(
+                url=url, 
+                goal=goal, 
+                plan=plan_data, 
+                platform=platform,
+                platform_config=platform_config,
+                group_id=group_id, 
+                email_creds=email_creds, 
+                enable_uiux=enable_uiux
+            )
             
             db = SessionLocal()
             t = db.query(Task).filter(Task.id == task_id).first()

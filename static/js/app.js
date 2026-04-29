@@ -32,7 +32,9 @@ let State = {
     scripts: [],
     // Change tracking for unsaved edits
     hasUnsavedChanges: false,
-    currentStageHasChanges: false
+    currentStageHasChanges: false,
+    replanTimer: null,
+    replanCountdown: 300 // 5 minutes in seconds
 };
 
 const UI = {
@@ -285,11 +287,11 @@ const UI = {
         };
 
         body.innerHTML = pageData.map(t => `<tr>
-            <td style="font-weight:600">${t.mission || t.goal}</td>
+            <td title="${t.goal}"><div class="table-truncate" style="font-weight:600">${t.goal}</div></td>
             <td><span class="badge" style="background:#f1f5f9; color:#475569">${t.group}</span></td>
             <td>${t.creator}</td>
-            <td style="font-weight:600; font-size:13px">${fmtPST(t.started_at)}</td>
-            <td style="font-weight:600; font-size:13px">${fmtPST(t.finished_at)}</td>
+            <td style="font-size:13px">${fmtPST(t.started_at)}</td>
+            <td style="font-size:13px">${fmtPST(t.finished_at)}</td>
             <td>
                 <span class="badge" style="background:${getStatusColor(t.status)}20; color:${getStatusColor(t.status)}; font-weight:600; font-size:13px; text-transform:capitalize">${t.status}</span>
             </td>
@@ -415,10 +417,29 @@ const UI = {
                     <div class="form-group-row">
                         <label>Config Map (Env Vars)</label>
                         <select id="configMapSelect"></select>
+                    </div>
+                    <div class="form-group-row">
+                        <label>Platform</label>
+                        <select id="platformSelect" onchange="MissionLogic.onPlatformChange()">
+                            <option value="web">Web (Desktop)</option>
+                            <option value="android_emulator">Android Emulator (Cloud)</option>
+                            <option value="android_real">Android Real Device (DeviceHub)</option>
+                            <option value="ios_real">iOS Real Device (DeviceHub)</option>
+                        </select>
+                    </div>
+                    <div id="mobile-config-section" style="display:none; margin-top:16px; padding:16px; border:1px solid var(--border); border-radius:var(--radius-md); background:rgba(255,255,255,0.05)">
+                        <div class="form-group-row">
+                            <label>Target Device</label>
+                            <select id="deviceSelect"></select>
+                        </div>
+                        <div class="form-group-row">
+                            <label>App Package / Activity</label>
+                            <input type="text" id="appInput" placeholder="com.fortinet.ftm / .MainActivity">
+                        </div>
                     </div>`}
                     <div class="form-group-row">
-                        <label>Target URL</label>
-                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" oninput="MissionLogic.trackConfigChanges()">
+                        <label>Target URL / Deep Link</label>
+                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" ${isReview ? 'disabled' : ''} oninput="MissionLogic.trackConfigChanges()">
                     </div>
                     <div class="form-group">
                         <label>Mission (max 60 chars)</label>
@@ -462,8 +483,33 @@ const UI = {
                 </div>`}
                 `; break;
             case 2:
-                if (!State.plan) reg.innerHTML = `<div class="card" style="text-align:center; padding:80px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:20px; font-weight:600">AI is thinking...</p><button class="btn btn-outline" style="margin-top:30px; font-size:12px" onclick="MissionLogic.replanTask('${State.taskId}')"><i data-lucide="refresh-cw"></i> Stuck? Force Re-trigger</button></div>`;
-                else {
+                if (!State.plan) {
+                    const mins = Math.floor(State.replanCountdown / 60);
+                    const secs = State.replanCountdown % 60;
+                    const timerText = `Wait ${mins}:${secs.toString().padStart(2, '0')} for Regenerate option`;
+                    
+                    reg.innerHTML = `
+                        <div class="card" style="text-align:center; padding:80px">
+                            <div class="thinking-container">
+                                <div class="thinking-dots">
+                                    <span class="thinking-dot"></span>
+                                    <span class="thinking-dot"></span>
+                                    <span class="thinking-dot"></span>
+                                </div>
+                                <p style="margin-top:20px; font-weight:600; font-size: 16px; color: var(--primary)">AI is thinking...</p>
+                            </div>
+                            <div id="replan-timer-container">
+                                ${State.replanCountdown <= 0 
+                                    ? `<button class="btn btn-outline" style="margin-top:30px; font-size:12px" onclick="MissionLogic.replanTask('${State.taskId}')"><i data-lucide="refresh-cw"></i> Stuck? Force Re-trigger</button>` 
+                                    : `<div class="regenerate-timer" id="replan-timer-display">${timerText}</div>`
+                                }
+                            </div>
+                        </div>`;
+                    
+                    if (!State.replanTimer && State.replanCountdown > 0) {
+                        MissionLogic.startReplanTimer();
+                    }
+                } else {
                     const isCompleted = State.taskStatus === 'completed';
                     reg.innerHTML = `
                     <div class="card" style="max-width:1400px; margin:0 auto; padding:32px">
@@ -524,30 +570,96 @@ const UI = {
                         </div>
                     </div>`; break;
             case 4:
-                const timelineHtml = (State.timeline || []).map((h, i) => `
-                    <div class="review-step" id="review-step-${i}" data-time="${h.timestamp || 0}" style="display:flex; align-items:flex-start; gap:12px; padding:12px;">
-                        <input type="checkbox" class="extract-cb" data-idx="${i}" style="margin-top:4px;">
+                let groupedTimeline = [];
+                (State.timeline || []).forEach((h, i) => {
+                    const last = groupedTimeline[groupedTimeline.length - 1];
+                    // Group if same lego name, but NEVER group dynamic actions together into one step
+                    if (h.lego && last && last.lego === h.lego) {
+                        last.actions.push(h);
+                    } else {
+                        groupedTimeline.push({
+                            lego: h.lego,
+                            timestamp: h.timestamp,
+                            action: h.action === 'lego' ? `Lego: ${h.params.action}` : h.action,
+                            params: h.params,
+                            actions: [h],
+                            first_idx: i
+                        });
+                    }
+                });
+
+                const timelineHtml = groupedTimeline.map((g, i) => `
+                    <div class="review-step" id="review-step-${g.first_idx}" data-time="${g.timestamp || 0}" style="display:flex; align-items:flex-start; gap:12px; padding:12px; ${g.lego ? 'border-left: 4px solid var(--success); background: #f0fdf4;' : ''}">
+                        <input type="checkbox" class="extract-cb" data-idx="${g.first_idx}" style="margin-top:4px;">
                         <div style="flex:1;">
                             <div class="review-header" style="margin-bottom:4px; padding-bottom:4px; border:none; gap:8px;">
                                 <span class="step-num">${i + 1}</span>
-                                <strong style="color:var(--primary); font-size:14px;">${h.action}</strong>
-                                <small style="margin-left:auto; color:var(--text-muted); font-family:var(--font-mono)">${h.timestamp ? h.timestamp.toFixed(1) + 's' : ''}</small>
+                                <strong style="color:var(--primary); font-size:14px;">${g.action}</strong>
+                                ${g.lego ? `<span class="badge badge-green" style="font-size:9px; margin-left:4px">${g.actions.length} ops</span>` : ''}
+                                <small style="margin-left:auto; color:var(--text-muted); font-family:var(--font-mono)">${g.timestamp ? g.timestamp.toFixed(1) + 's' : ''}</small>
                             </div>
                             <div style="font-size:12px; color:var(--text-secondary); word-break:break-all; font-family:var(--font-mono)">
-                                ${JSON.stringify(h.params || {})}
+                                ${g.lego ? `Pre-designed script execution` : JSON.stringify(g.params || {})}
                             </div>
                         </div>
                     </div>`).join('');
 
+                let uiuxHtml = '';
+                if (State.uiux) {
+                    const s = State.uiux;
+                    const statusClass = s.status === 'PASS' ? 'pass' : (s.status === 'FAIL' ? 'fail' : 'warning');
+                    uiuxHtml = `
+                        <div style="padding:20px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; padding-bottom:15px; border-bottom:1px solid var(--border)">
+                                <div>
+                                    <h4 style="margin:0; font-size:14px; color:var(--text-secondary)">OVERALL ASSESSMENT</h4>
+                                    <div style="display:flex; align-items:center; gap:12px; margin-top:8px;">
+                                        <span class="uiux-score-badge ${statusClass}">${s.status}</span>
+                                        <span style="font-size:18px; font-weight:800; color:var(--text-primary)">Score: ${s.details && s.details.length ? (s.details.reduce((a,b)=>a+b.total_score,0)/s.details.length).toFixed(1) : 'N/A'}/40</span>
+                                    </div>
+                                </div>
+                                <a href="/reports/${State.taskId}/ui_verification_report.md" target="_blank" class="btn btn-outline btn-sm">
+                                    <i data-lucide="download"></i> Download Full Report
+                                </a>
+                            </div>
+
+                            <h4 style="font-size:12px; color:var(--text-muted); text-transform:uppercase; margin-bottom:12px;">Agentic Findings</h4>
+                            <div class="findings-list">
+                                ${s.details.map(d => `
+                                    <div style="margin-bottom:24px;">
+                                        <div style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
+                                            <span class="step-num" style="width:20px; height:20px; font-size:10px;">${d.action.split(':')[0]}</span>
+                                            <strong style="font-size:13px;">${d.action}</strong>
+                                            <span class="uiux-score-badge ${d.total_score>=30?'pass':(d.total_score>=15?'warning':'fail')}" style="margin-left:auto">${d.total_score}/40</span>
+                                        </div>
+                                        ${d.findings.map(f => `
+                                            <div class="uiux-finding ${f.severity.toLowerCase()}">
+                                                <strong>${f.dimension}</strong>: ${f.description}
+                                            </div>
+                                        `).join('')}
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    uiuxHtml = '<div style="text-align:center; padding:60px; color:var(--text-muted)"><i data-lucide="shield-alert" style="width:48px; height:48px; opacity:0.3; margin-bottom:16px;"></i><br>No UI/UX Analysis found for this mission.</div>';
+                }
+
+                if (!State.reviewSubTab) State.reviewSubTab = 'timeline';
+
                 reg.innerHTML = `
                     <div class="execution-container">
-                        <div class="execution-logger" style="width:400px; background:white; border-radius:var(--radius-md);">
-                            <div class="logger-header" style="background:#f1f5f9; color:var(--text-secondary); border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
-                                <span>MISSION TIMELINE</span>
-                                <button class="btn btn-blue btn-xs" onclick="MissionLogic.extractToLego()"><i data-lucide="code"></i> Extract Lego</button>
+                        <div class="execution-logger" style="width:400px; background:white; border-radius:var(--radius-md); display:flex; flex-direction:column;">
+                            <div class="logger-header" style="background:#f1f5f9; color:var(--text-secondary); border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; padding:0 12px; height:48px; flex-shrink:0;">
+                                <div style="display:flex; gap:16px; height:100%">
+                                    <button class="tab-link ${State.reviewSubTab==='timeline'?'active':''}" onclick="MissionLogic.setReviewTab('timeline')" style="border:none; background:none; font-size:11px; font-weight:800; padding:0; height:100%; border-bottom:2px solid ${State.reviewSubTab==='timeline'?'var(--primary)':'transparent'}">TIMELINE</button>
+                                    <button class="tab-link ${State.reviewSubTab==='uiux'?'active':''}" onclick="MissionLogic.setReviewTab('uiux')" style="border:none; background:none; font-size:11px; font-weight:800; padding:0; height:100%; border-bottom:2px solid ${State.reviewSubTab==='uiux'?'var(--primary)':'transparent'}">UI/UX ANALYSIS</button>
+                                </div>
+                                ${State.reviewSubTab==='timeline' ? `<button class="btn btn-blue btn-xs" onclick="MissionLogic.extractToLego()"><i data-lucide="code"></i> Extract Lego</button>` : ''}
                             </div>
-                            <div class="log-scroll review-timeline" style="padding:12px;">
-                                ${timelineHtml || '<p style="text-align:center; padding:40px; color:var(--text-muted)">No timeline recorded.</p>'}
+                            <div class="log-scroll review-timeline" style="padding:0; flex:1; overflow-y:auto;">
+                                ${State.reviewSubTab === 'timeline' ? timelineHtml || '<p style="text-align:center; padding:40px; color:var(--text-muted)">No timeline recorded.</p>' : uiuxHtml}
                             </div>
                         </div>
                         <div class="execution-viewer">
@@ -561,7 +673,10 @@ const UI = {
                         </div>
                     </div>`;
 
-                setTimeout(() => MissionLogic.initVideoSync(), 100);
+                setTimeout(() => {
+                    MissionLogic.initVideoSync();
+                    lucide.createIcons({ props: { query: '.execution-container' } });
+                }, 100);
                 break;
         }
 
@@ -634,6 +749,32 @@ const MissionLogic = {
     trackConfigChanges() {
         State.hasUnsavedChanges = true;
     },
+    async onPlatformChange() {
+        const platform = document.getElementById('platformSelect').value;
+        const mobileSection = document.getElementById('mobile-config-section');
+        if (platform === 'web') {
+            mobileSection.style.display = 'none';
+        } else {
+            mobileSection.style.display = 'block';
+            await this.loadMobileDevices(platform);
+        }
+    },
+    async loadMobileDevices(platform) {
+        const sel = document.getElementById('deviceSelect');
+        sel.innerHTML = '<option>Loading devices...</option>';
+        try {
+            const devices = await (await Auth.fetch('/mobile/available-devices')).json();
+            State.availableDevices = devices;
+            // Filter by platform type
+            const type = platform.startsWith('android') ? 'android' : 'ios';
+            const filtered = devices.filter(d => d.platform === type);
+            
+            sel.innerHTML = filtered.map(d => `<option value="${d.id}">${d.name} (${d.version}) - ${d.provider}</option>`).join('');
+            if (!filtered.length) sel.innerHTML = '<option value="">No devices available</option>';
+        } catch (e) {
+            sel.innerHTML = '<option value="">Error loading devices</option>';
+        }
+    },
     goBack() {
         // Check for unsaved changes in Configuration (stage 1) or Strategy (stage 2)
         if (State.hasUnsavedChanges && (State.stage === 1 || State.stage === 2)) {
@@ -646,6 +787,25 @@ const MissionLogic = {
             MissionView.render();
         }
     },
+    setReviewTab(t) { State.reviewSubTab = t; MissionView.render(); },
+    startReplanTimer() {
+        if (State.replanTimer) clearInterval(State.replanTimer);
+        State.replanCountdown = 300;
+        State.replanTimer = setInterval(() => {
+            State.replanCountdown--;
+            const timerEl = document.getElementById('replan-timer-display');
+            if (timerEl) {
+                const mins = Math.floor(State.replanCountdown / 60);
+                const secs = State.replanCountdown % 60;
+                timerEl.innerText = `Wait ${mins}:${secs.toString().padStart(2, '0')} for Regenerate option`;
+            }
+            if (State.replanCountdown <= 0) {
+                clearInterval(State.replanTimer);
+                State.replanTimer = null;
+                MissionView.render(); // Re-render to show the button
+            }
+        }, 1000);
+    },
     applyCredential(sel) {
         const opt = sel.options[sel.selectedIndex];
         if (!opt.value) return;
@@ -656,11 +816,34 @@ const MissionLogic = {
         const mode = document.querySelector('input[name="genMode"]:checked').value;
         const credVal = document.getElementById('credSelect').value;
         const configMapVal = document.getElementById('configMapSelect').value;
-        const p = {
-            url: document.getElementById('urlInput').value,
-            goal: document.getElementById('goalInput').value,
+        const platform = document.getElementById('platformSelect').value;
+        
+        let platformConfig = null;
+        if (platform !== 'web') {
+            const deviceId = document.getElementById('deviceSelect').value;
+            const app = document.getElementById('appInput').value;
+            const device = (State.availableDevices || []).find(d => d.id === deviceId);
+            
+            platformConfig = JSON.stringify({
+                device_id: deviceId,
+                app: app,
+                capabilities: {
+                    "platformName": platform.startsWith('android') ? "Android" : "iOS",
+                    "appium:automationName": platform.startsWith('android') ? "UiAutomator2" : "XCUITest",
+                    "appium:udid": deviceId,
+                    "appium:app": app,
+                    "gads:clientSecret": "WfPTtPsxuMoj9z1ve3CTkp-dRRTUoOMleF3W3t3x_eo=" // Default from user
+                }
+            });
+        }
+
+        const p = { 
+            url: document.getElementById('urlInput').value, 
+            goal: document.getElementById('goalInput').value, 
             mission: document.getElementById('missionInput').value,
-            group_id: parseInt(document.getElementById('groupSelect').value),
+            group_id: parseInt(document.getElementById('groupSelect').value), 
+            platform: platform,
+            platform_config: platformConfig,
             credential_id: credVal ? parseInt(credVal) : null,
             config_map_id: configMapVal ? parseInt(configMapVal) : null,
             is_public: document.getElementById('publicToggle').checked,
@@ -674,7 +857,14 @@ const MissionLogic = {
         UI.toast('Initializing mission strategy...', 'info', 'init_mission');
         try {
             const res = await (await Auth.fetch('/tasks', { method: 'POST', body: JSON.stringify(p) })).json();
-            State.taskId = res.task_id; State.plan = null; State.stage = 0; MissionView.render(); UI.toast('Task Dispatched to AI Planner', 'success');
+            State.taskId = res.task_id; State.plan = null; State.stage = 0; 
+            State.timeline = []; // Clear timeline
+            // Reset replan timer
+            State.replanCountdown = 300;
+            if (State.replanTimer) clearInterval(State.replanTimer);
+            State.replanTimer = null;
+            
+            MissionView.render(); UI.toast('Task Dispatched to AI Planner', 'success');
         } catch (e) {
             console.error('Task creation error:', e);
             UI.toast('Failed to create task: ' + e.message, 'error');
@@ -785,18 +975,24 @@ const MissionLogic = {
             console.error('Dispatch failed:', e);
             // Error toast is already shown by Auth.fetch
         }
-    },    replanTask(tid) {
-        UI.confirm(`Regenerate strategy for this mission?`, async () => {
-            try {
-                await Auth.fetch(`/tasks/${tid}/replan`, { method: 'POST' });
-                UI.toast('Regenerating strategy...', 'success');
-                // Navigate to Mission Control to wait for planning to complete
-                State.failureReason = null; // Clear old error info
-                State.stage = 0;
-                MissionView.render();
-            } catch (e) {
-                // Error already shown by Auth.fetch
-                console.error('Regenerate failed:', e);
+    },
+    async replanTask(tid) {
+        UI.confirm(`Regenerate?`, async () => {
+            const res = await Auth.fetch(`/tasks/${tid}/replan`, { method: 'POST' });
+            if (res.ok) { 
+                UI.toast('Triggered', 'success'); 
+                if (State.taskId === tid) { 
+                    State.plan = null; 
+                    State.stage = 2; 
+                    State.timeline = []; // Clear timeline
+                    // Reset replan timer
+                    State.replanCountdown = 300;
+                    if (State.replanTimer) clearInterval(State.replanTimer);
+                    State.replanTimer = null;
+
+                    MissionView.render(); 
+                    this.connectWebSocket(tid); 
+                } else MissionView.loadDashboardData(); 
             }
         });
     },
@@ -1017,7 +1213,7 @@ const MissionLogic = {
             if (d.status === 'plan_generated') { State.plan = d.plan; if(State.stage===2) MissionView.render(); return; }
             const l = document.getElementById('worker-loader'), img = document.getElementById('screenshot'), logs = document.getElementById('ws-logs');
             if(l) l.remove();
-            if(d.plan_step_desc) {
+            if(d.plan_step_desc && !d.is_internal) {
                 State.history.push({ action: d.action, desc: d.plan_step_desc, screenshot: d.screenshot, thought: d.thought, timestamp: new Date().toLocaleTimeString() });
                 if(logs) {
                     const div = document.createElement('div');
@@ -1887,7 +2083,7 @@ const CaseArchive = {
                     </div>`;
             } else {
                 // Generate Pytest Code Preview
-                let code = `import pytest\nfrom playwright.sync_api import Page\n\n@pytest.mark.automation\ndef test_${c.id}():\n    # Goal: ${c.goal}\n    # Target: ${c.url}\n\n`;
+                let code = `import pytest\nfrom playwright.sync_api import Page\n\n@pytest.mark.automation\ndef test_${c.id}(page: Page):\n    # Setup Viewport\n    page.set_viewport_size({"width": 1920, "height": 1080})\n\n    # Goal: ${c.goal}\n    # Target: ${c.url}\n\n`;
                 steps.forEach(s => {
                     const act = s.action || s.action_name || "unknown";
                     code += `    # Step: ${act}\n`;
@@ -2595,27 +2791,108 @@ window.ProfileView = ProfileView;
 
 const AdminPanel = {
     async load(subview = 'users') {
-        const containerId = subview === 'users' ? 'tab-admin-users' : 'tab-admin-groups', c = document.getElementById(containerId);
+        let containerId = 'tab-admin-users';
+        if (subview === 'groups') containerId = 'tab-admin-groups';
+        if (subview === 'logs') containerId = 'tab-admin-logs';
+        
+        const c = document.getElementById(containerId);
         if (!c) return;
         
         c.innerHTML = '<div style="padding:40px; text-align:center"><div class="spinner" style="margin:0 auto"></div></div>';
-        const viewTitle = subview === 'users' ? 'User Management' : 'Group Management', viewIcon = subview === 'users' ? 'users' : 'layers';
         
-        let headerHtml = `<div class="table-header-row"><div class="header-title-box"><i data-lucide="${viewIcon}"></i><h2 style="margin:0">${viewTitle}</h2></div>`;
+        const views = {
+            users: { title: 'User Management', icon: 'users' },
+            groups: { title: 'Group Management', icon: 'layers' },
+            logs: { title: 'Log Center (ELK Style)', icon: 'terminal' }
+        };
+        const currentView = views[subview];
+        
+        let headerHtml = `
+            <div class="table-header-row">
+                <div class="header-title-box"><i data-lucide="${currentView.icon}"></i><h2 style="margin:0">${currentView.title}</h2></div>`;
+        
         if (subview === 'groups') {
             headerHtml += `<button class="btn btn-blue" style="margin-left:auto" onclick="window.AdminPanel.createGroup()"><i data-lucide="plus"></i> Create Group</button>`;
+        } else if (subview === 'logs') {
+            headerHtml += `
+                <div class="header-actions" style="margin-left:auto; display:flex; gap:12px">
+                    <input type="text" id="log-search-input" placeholder="Search keywords..." class="btn-outline btn-sm" style="width:250px" oninput="window.AdminPanel.renderLogs()">
+                    <select id="log-level-filter" class="btn-outline btn-sm" onchange="window.AdminPanel.renderLogs()">
+                        <option value="">All Levels</option>
+                        <option value="INFO">INFO</option>
+                        <option value="WARNING">WARNING</option>
+                        <option value="ERROR">ERROR</option>
+                    </select>
+                    <button class="btn btn-outline btn-sm" onclick="window.AdminPanel.renderLogs()"><i data-lucide="refresh-cw"></i></button>
+                </div>`;
         }
-        headerHtml += `</div><div id="admin-${subview}-content"></div>`;
         
+        headerHtml += `</div><div id="admin-${subview}-content"></div>`;
         c.innerHTML = headerHtml;
         
         try {
             if (subview === 'users') await this.renderUsers(); 
-            else await this.renderGroups();
+            else if (subview === 'groups') await this.renderGroups();
+            else await this.renderLogs();
         } catch (e) {
             c.innerHTML += `<div style="padding:20px; color:var(--danger)">Failed to load data: ${e.message}</div>`;
         }
         lucide.createIcons({ props: { query: containerId } });
+    },
+
+    async renderLogs() {
+        const container = document.getElementById('admin-logs-content');
+        if (!container) return;
+        
+        const q = document.getElementById('log-search-input')?.value || '';
+        const level = document.getElementById('log-level-filter')?.value || '';
+        
+        container.innerHTML = `
+            <div class="card" style="padding:0; overflow:hidden; background:#0d1117">
+                <table class="log-table" style="font-family:var(--font-mono); font-size:11px; border-collapse: collapse; width:100%">
+                    <thead style="background:#161b22; color:#8b949e">
+                        <tr>
+                            <th style="width:160px; padding:10px">Timestamp</th>
+                            <th style="width:80px">Level</th>
+                            <th style="width:100px">Module</th>
+                            <th style="width:180px">Task ID</th>
+                            <th>Message</th>
+                        </tr>
+                    </thead>
+                    <tbody id="admin-log-table-body" style="color:#c9d1d9">
+                        <tr><td colspan="5" style="text-align:center; padding:40px"><div class="spinner" style="margin:0 auto"></div></td></tr>
+                    </tbody>
+                </table>
+            </div>`;
+
+        try {
+            const url = `/admin/logs?q=${encodeURIComponent(q)}&level=${level}`;
+            const logs = await (await Auth.fetch(url)).json();
+            
+            const tbody = document.getElementById('admin-log-table-body');
+            if (logs.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px">No logs found</td></tr>';
+                return;
+            }
+
+            tbody.innerHTML = logs.map(l => {
+                let levelColor = '#8b949e';
+                if (l.level === 'ERROR') levelColor = '#ff7b72';
+                else if (l.level === 'WARNING') levelColor = '#d29922';
+                else if (l.level === 'INFO') levelColor = '#58a6ff';
+
+                return `
+                    <tr style="border-bottom: 1px solid #21262d">
+                        <td style="padding:8px 10px; color:#8b949e">${new Date(l.created_at).toLocaleString()}</td>
+                        <td><span style="color:${levelColor}; font-weight:bold">[${l.level}]</span></td>
+                        <td style="color:#79c0ff">${l.module || 'System'}</td>
+                        <td style="color:#bc8cff; font-weight:bold">${l.task_id || '--'}</td>
+                        <td style="padding:8px; line-height:1.4; white-space:pre-wrap; word-break:break-all">${l.message}</td>
+                    </tr>`;
+            }).join('');
+        } catch (e) {
+            document.getElementById('admin-log-table-body').innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--danger)">Error: ${e.message}</td></tr>`;
+        }
     },
     async renderUsers() {
         const container = document.getElementById('admin-users-content');

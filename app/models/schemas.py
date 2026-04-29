@@ -16,7 +16,7 @@ class StrategicPlan(BaseModel):
     steps: List[TaskStep]
 
 class ActionDecision(BaseModel):
-    action: str = Field(..., description="click, input, wait, scroll, finish, error")
+    action: str = Field(..., description="click, input, wait, scroll, refresh, finish, error")
     element_ref: Optional[str] = Field(None, description="Snapshot reference like @e1")
     box_2d: Optional[List[int]] = Field(None)
     text: Optional[str] = Field(None, description="Text to type OR scroll direction ('up', 'down')")
@@ -44,6 +44,8 @@ class ComposedTestCaseSchema(BaseModel):
     name: str
     url: str
     goal: str
+    platform: str = "web"
+    platform_config: Optional[str] = None
     steps_json: str # Store as JSON string
     creator_id: Optional[int] = None
     group_id: int

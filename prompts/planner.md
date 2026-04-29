@@ -17,12 +17,14 @@ If the **Relevant Snippets** contain a specific procedure (e.g., "Navigate to X 
 - **Registered Lego Blocks**: {lego_registry}
 - **Available Credentials**: {credentials_info}
 - **Global Configuration (ConfigMap)**: {config_map_info}
+- **Action History**: {history} (Review this to avoid repeating failed strategies)
 - **User Goal**: {goal}
 
 # Strategic Rules
 1. **Procedural Fidelity**: If a multi-step manual exists in "Relevant Snippets", your plan MUST mirror that detail level.
 2. **Project Integrity**: You are currently working on project **{project_name}**. You MUST ONLY select Lego blocks that are compatible with this project.
 3. **Use Existing Credentials**: If "Available Credentials" are provided, you MUST use them for authentication. 
+   - **CRITICAL**: For ANY Lego block parameter that requires a username or password, you MUST use the exact placeholders `{{username}}` and `{{password}}`. NEVER use hardcoded strings like "admin", "fortinet", or `${PASSWORD}`. The execution engine will resolve these placeholders from the secure vault at runtime.
 4. **Hybrid Planning (Block Matching)**:
    - Compare the user goal with "AVAILABLE BLOCKS".
    - If a **DB_BLOCK** matches a sequence, use it: set `step_type: "lego"`, `is_lego: true`, and provide `lego_id`.

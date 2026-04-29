@@ -144,12 +144,25 @@ async def reply_to_issue(issue_id: int, content: str = Body(..., embed=True), db
     new_reply = IssueReply(issue_id=issue_id, user_id=current_user.id, content=content)
     db.add(new_reply); db.commit(); return {"status": "success"}
 
-@router.put("/issues/{issue_id}/status")
-async def update_issue_status(issue_id: int, status: str = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    check_admin(current_user)
-    issue = db.query(Issue).get(issue_id)
-    if not issue: raise HTTPException(status_code=404)
-    issue.status = status; db.commit(); return {"status": "success"}
+@router.get("/mobile/available-devices")
+async def list_available_mobile_devices():
+    from app.engine.soar.core.mobile.clients import GADSClient, EmulatorCloudClient
+    gads = GADSClient()
+    ec = EmulatorCloudClient()
+    
+    # Run in parallel
+    g_task = gads.get_available_devices()
+    e_task = ec.get_active_emulators()
+    
+    g_devices, e_devices = await asyncio.gather(g_task, e_task, return_exceptions=True)
+    
+    results = []
+    if isinstance(g_devices, list): results.extend([d.model_dump() for d in g_devices])
+    if isinstance(e_devices, list): results.extend([d.model_dump() for d in e_devices])
+    
+    await gads.close()
+    await ec.close()
+    return results
 
 @router.delete("/issues/{issue_id}")
 async def delete_issue(issue_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -192,7 +205,7 @@ def register(u: str = Body(...), p: str = Body(...), g_ids: list = Body([]), db:
     return {"status": "success"}
 
 @router.post("/tasks")
-async def create_task(url: str = Body(...), goal: str = Body(...), mission: str = Body(None), group_id: int = Body(...), credential_id: Optional[int] = Body(None), config_map_id: Optional[int] = Body(None), is_public: bool = Body(False), enable_uiux: bool = Body(True), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int = Body(...), platform: str = Body("web"), platform_config: Optional[str] = Body(None), credential_id: Optional[int] = Body(None), config_map_id: Optional[int] = Body(None), is_public: bool = Body(False), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     # Authorization Check: Ensure user belongs to the group OR is admin
     user_group_ids = [g.id for g in current_user.groups]
     if current_user.role != "admin" and group_id not in user_group_ids:
@@ -208,11 +221,12 @@ async def create_task(url: str = Body(...), goal: str = Body(...), mission: str 
     # 1. Immediately create PENDING record
     task_id = f"task_{uuid.uuid4().hex[:8]}"
     new_task = Task(
-        id=task_id,
-        url=url,
-        goal=goal,
-        mission=mission or goal[:60],  # Default mission from goal if not provided
-        group_id=group_id,
+        id=task_id, 
+        url=url, 
+        goal=goal, 
+        group_id=group_id, 
+        platform=platform,
+        platform_config=platform_config,
         credential_id=credential_id,
         config_map_id=config_map_id,
         creator_id=current_user.id,
@@ -546,12 +560,13 @@ class GenerateRequest(BaseModel):
     url: Optional[str] = "http://10.160.13.190"
     group_id: Optional[int] = None
     config_map_id: Optional[int] = None
+    platform: Optional[str] = "web"
 
 @router.post("/test-cases/generate")
 async def generate_steps(req: GenerateRequest):
     session_id = f"gen_{uuid.uuid4().hex[:8]}"
     from app.engine.worker import generate_test_case_task
-    generate_test_case_task.delay(req.prompt, req.history, session_id, req.url, req.group_id, req.config_map_id)
+    generate_test_case_task.delay(req.prompt, req.history, session_id, req.url, req.group_id, req.config_map_id, req.platform)
     return {"session_id": session_id}
 
 @router.get("/test-cases/result/{session_id}")
@@ -562,9 +577,9 @@ async def get_generation_result(session_id: str):
     return json.loads(data)
 
 @router.post("/test-cases")
-async def create_composed_case(name: str = Body(...), url: str = Body(...), group_id: int = Body(...), goal: str = Body("Craft Space Composition"), enable_uiux: bool = Body(True), language: str = Body("English"), steps_json: str = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def create_composed_case(name: str = Body(...), url: str = Body(...), group_id: int = Body(...), goal: str = Body("Craft Space Composition"), platform: str = Body("web"), platform_config: Optional[str] = Body(None), enable_uiux: bool = Body(True), language: str = Body("English"), steps_json: str = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     case_id = f"case_{uuid.uuid4().hex[:8]}"
-    new_case = ComposedTestCase(id=case_id, name=name, url=url, goal=goal, group_id=group_id, enable_uiux=enable_uiux, language=language, steps_json=steps_json, creator_id=current_user.id)
+    new_case = ComposedTestCase(id=case_id, name=name, url=url, goal=goal, group_id=group_id, platform=platform, platform_config=platform_config, enable_uiux=enable_uiux, language=language, steps_json=steps_json, creator_id=current_user.id)
     db.add(new_case); db.commit()
     return {"status": "success", "id": case_id}
 
@@ -573,7 +588,7 @@ async def execute_case(case_id: str, db: Session = Depends(get_db), current_user
     case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
     if not case: raise HTTPException(status_code=404)
     task_id = f"task_{uuid.uuid4().hex[:8]}"
-    new_task = Task(id=task_id, url=case.url, goal=case.goal, status="pending", plan=case.steps_json, enable_uiux=case.enable_uiux, language=case.language, creator_id=current_user.id, group_id=case.group_id)
+    new_task = Task(id=task_id, url=case.url, goal=case.goal, status="pending", plan=case.steps_json, platform=case.platform, platform_config=case.platform_config, enable_uiux=case.enable_uiux, language=case.language, creator_id=current_user.id, group_id=case.group_id)
     db.add(new_task); db.commit()
     execute_automation_task.delay(task_id)
     return {"status": "success", "task_id": task_id}
@@ -615,6 +630,8 @@ async def save_task_as_case(task_id: str, data: dict = Body(...), db: Session = 
         name=data.get("name", f"Case from {task_id}"),
         url=task.url,
         goal=task.goal,
+        platform=task.platform,
+        platform_config=task.platform_config,
         enable_uiux=task.enable_uiux,
         language=task.language,
         steps_json=task.plan,
@@ -713,7 +730,7 @@ def run_case():
     print(f"--- Starting Case: {case_name} ---")
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page(viewport={{"width": 1280, "height": 800}})
+        page = browser.new_page(viewport={{"width": 1920, "height": 1080}})
         page.goto("{task.url}")
         runner = VisualRunner(page, assets)
 """
@@ -1422,3 +1439,36 @@ async def admin_group_assets(group_id: int, db: Session = Depends(get_db), curre
                 mf = f.with_suffix(".json")
                 if mf.exists(): m = json.loads(mf.read_text()); mats.append({"name": m["name"], "scope": sc, "url": f"/library/group_{group_id}/{sc}/{f.name}"})
     return {"materials": mats, "scripts": scrs} # Simplified
+
+@router.get("/admin/logs")
+async def get_admin_logs(
+    q: Optional[str] = None, 
+    level: Optional[str] = None, 
+    task_id: Optional[str] = None,
+    limit: int = 200,
+    db: Session = Depends(get_db), 
+    current_user: User = Depends(get_current_user)
+):
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    
+    from app.core.database import AuditLog
+    query = db.query(AuditLog)
+    
+    if q:
+        query = query.filter(AuditLog.message.contains(q))
+    if level:
+        query = query.filter(AuditLog.level == level)
+    if task_id:
+        query = query.filter(AuditLog.task_id == task_id)
+        
+    logs = query.order_by(AuditLog.created_at.desc()).limit(limit).all()
+    
+    return [{
+        "id": l.id,
+        "task_id": l.task_id,
+        "level": l.level,
+        "module": l.module,
+        "message": l.message,
+        "created_at": l.created_at.isoformat()
+    } for l in logs]

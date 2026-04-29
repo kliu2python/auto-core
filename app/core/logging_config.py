@@ -17,6 +17,33 @@ class TracingFormatter(logging.Formatter):
         record.location = f"{record.filename}:{record.lineno}/{record.funcName}"
         return super().format(record)
 
+class DatabaseHandler(logging.Handler):
+    def emit(self, record):
+        from app.core.database import SessionLocal, AuditLog
+        try:
+            msg = self.format(record)
+            task_id = task_id_var.get()
+            if task_id == "SYSTEM" or task_id == "N/A": task_id = None
+            
+            # Simple mapping for modules
+            module = record.name
+            if "supervisor" in module.lower(): module = "Supervisor"
+            elif "thinker" in module.lower(): module = "Thinker"
+            elif "planner" in module.lower(): module = "Planner"
+            
+            log_entry = AuditLog(
+                task_id=task_id,
+                level=record.levelname,
+                module=module,
+                message=record.getMessage()
+            )
+            db = SessionLocal()
+            db.add(log_entry)
+            db.commit()
+            db.close()
+        except Exception:
+            pass # Never crash the app due to logging failure
+
 def setup_logging():
     log_format = "[%(asctime)s] [%(levelname)s] [%(location)s] [Trace:%(trace_id)s] [Task:%(task_id)s] %(message)s"
     
@@ -30,6 +57,11 @@ def setup_logging():
     for h in root_logger.handlers[:]:
         root_logger.removeHandler(h)
     root_logger.addHandler(handler)
+
+    # Add DB Handler for persistent searchable logs
+    db_handler = DatabaseHandler()
+    db_handler.setLevel(logging.INFO) # Record all info for better debug
+    root_logger.addHandler(db_handler)
 
     # Adjustments for specific libraries
     logging.getLogger("uvicorn.access").handlers = [handler]

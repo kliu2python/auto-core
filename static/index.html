@@ -124,8 +124,11 @@
                     <button class="side-btn" data-tab="tab-admin-users">
                         <i data-lucide="users"></i><span class="btn-text">User Management</span>
                     </button>
-                    <button class="side-btn" data-tab="tab-admin-groups">
+                    <button class="side-btn" data-tab="tab-admin-groups" onclick="CaseArchive.switchTab('tab-admin-groups'); AdminPanel.load('groups')">
                         <i data-lucide="layers"></i><span class="btn-text">Group Management</span>
+                    </button>
+                    <button class="side-btn" data-tab="tab-admin-logs" onclick="CaseArchive.switchTab('tab-admin-logs'); AdminPanel.load('logs')">
+                        <i data-lucide="terminal"></i><span class="btn-text">Log Center</span>
                     </button>
                     <button class="side-btn" data-tab="tab-admin-tools">
                         <i data-lucide="wrench"></i><span class="btn-text">Tool Management</span>
@@ -174,6 +177,7 @@
             <section id="tab-profile" class="tab-content"></section>
             <section id="tab-admin-users" class="tab-content"></section>
             <section id="tab-admin-groups" class="tab-content"></section>
+            <section id="tab-admin-logs" class="tab-content"></section>
             <section id="tab-admin-tools" class="tab-content"></section>
         </main>
     </div>

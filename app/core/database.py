@@ -62,6 +62,8 @@ class Task(Base):
     video_url = Column(String, nullable=True)
     is_public = Column(Boolean, default=False)
     enable_uiux = Column(Boolean, default=True)
+    platform = Column(String, default="web") # web, android_emulator, android_real, ios_real
+    platform_config = Column(Text, nullable=True) # JSON string with device/app details
     language = Column(String, default="English")
     generation_mode = Column(String, default="fuzzy") # fuzzy or precise
     failure_reason = Column(Text, nullable=True)
@@ -154,6 +156,8 @@ class ComposedTestCase(Base):
     goal = Column(Text)
     tags = Column(String, nullable=True)
     enable_uiux = Column(Boolean, default=True)
+    platform = Column(String, default="web") # web, android_emulator, android_real, ios_real
+    platform_config = Column(Text, nullable=True)
     is_disabled = Column(Boolean, default=False)
     language = Column(String, default="English")
     steps_json = Column(Text) # Ordered list of lego block references and overrides
@@ -186,6 +190,18 @@ class ConfigMap(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     group = relationship("Group")
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    task_id = Column(String, index=True, nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    level = Column(String) # INFO, ERROR, WARNING
+    module = Column(String) # Planner, Thinker, Worker, API
+    message = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    user = relationship("User")
 
 def init_db():
     Base.metadata.create_all(bind=engine)

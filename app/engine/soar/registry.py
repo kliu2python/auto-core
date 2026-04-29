@@ -91,12 +91,26 @@ class Registry:
         service_instance = cls(driver)
         method = getattr(service_instance, method_name)
         
-        # Validate params via schema if exists
-        if schema:
-            validated_params = schema(**params)
-            return await method(validated_params)
-        else:
-            return await method(**params)
+        # Mark lego context in driver if supported (for timeline grouping)
+        has_lego_context = hasattr(driver, "current_lego")
+        prev_lego = None
+        if has_lego_context:
+            prev_lego = driver.current_lego
+            driver.current_lego = action_name
+            # Log the Lego block execution itself as a high-level step
+            if hasattr(driver, "_log_action"):
+                driver._log_action("lego", {"action": action_name, "params": params})
+
+        try:
+            # Validate params via schema if exists
+            if schema:
+                validated_params = schema(**params)
+                return await method(validated_params)
+            else:
+                return await method(**params)
+        finally:
+            if has_lego_context:
+                driver.current_lego = prev_lego
 
     def get_available_blocks(self) -> List[Dict[str, Any]]:
         blocks = []

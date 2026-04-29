@@ -25,6 +25,7 @@ class PlaywrightDriver(BaseDriver):
         self.report_dir = REPORTS_DIR / task_id
         self.action_counter = 0
         self._lock = asyncio.Lock()
+        self.current_lego = None
 
     @property
     def session_id(self) -> str: return self._session_id
@@ -33,12 +34,14 @@ class PlaywrightDriver(BaseDriver):
         self.start_ts = time.time()
         self.timeline = []
 
-    def _log_action(self, action: str, params: dict):
-        elapsed = time.time() - self.start_ts
+    def _log_action(self, action: str, params: dict, start_ts: Optional[float] = None):
+        ts = start_ts if start_ts is not None else time.time()
+        elapsed = ts - self.start_ts
         self.timeline.append({
             "action": action,
             "params": {k: v for k, v in params.items()},
-            "timestamp": round(max(0, elapsed), 2)
+            "timestamp": round(max(0, elapsed), 2),
+            "lego": self.current_lego
         })
         try: (self.report_dir / "execution_timeline.json").write_text(json.dumps(self.timeline, indent=2))
         except: pass
@@ -86,63 +89,83 @@ class PlaywrightDriver(BaseDriver):
                 res = res.replace('\\"', '"').replace('\\\\', '\\')
             return res
 
-    async def _push_live_update(self, action: str):
+    async def _push_live_update(self, action: str, extra: Optional[Dict[str, Any]] = None):
         self.action_counter += 1
         try:
             img_bytes = await self.get_screenshot()
             if not img_bytes: return
             # 1. Save numbered snapshot
             (self.report_dir / f"live_{self.action_counter}.png").write_bytes(img_bytes)
-            # 2. Push to UI
+            
+            # 2. Prepare payload
+            payload = {
+                "task_id": self.task_id,
+                "status": "running",
+                "action": action,
+                "screenshot": base64.b64encode(img_bytes).decode('utf-8')
+            }
+            
+            # Auto-populate if in lego context
+            if self.current_lego:
+                payload["plan_step_desc"] = f"Executing pre-designed block: {self.current_lego}"
+                payload["is_internal"] = True
+
+            if extra:
+                payload.update(extra)
+
+            # 3. Push to UI
             if self.on_step:
-                await self.on_step({
-                    "task_id": self.task_id,
-                    "status": "running",
-                    "action": action,
-                    "screenshot": base64.b64encode(img_bytes).decode('utf-8')
-                })
+                await self.on_step(payload)
         except: pass
 
-    async def click(self, locator: str) -> None:
+    async def click(self, locator: str, extra: Optional[Dict[str, Any]] = None) -> None:
+        start_ts = time.time()
         resolved = await self._resolve_locator(locator)
-        self._log_action("click", {"locator": resolved, "original_ref": str(locator)})
         await self.run_cmd(f"click {locator} --wait 500")
-        await self._push_live_update(f"Clicked {resolved}")
+        self._log_action("click", {"locator": resolved, "original_ref": str(locator)}, start_ts=start_ts)
+        await self._push_live_update(f"Clicked {resolved}", extra=extra)
 
     def _resolve_text(self, text: str) -> str:
         if not isinstance(text, str): return text
         # Simple resolution for vault credentials
         res = text
+        # Support both legacy ${VAR} and new {{var}} formats
         if "{{username}}" in res: res = res.replace("{{username}}", self.credentials.get("u", ""))
+        if "${USERNAME}" in res: res = res.replace("${USERNAME}", self.credentials.get("u", ""))
         if "{{password}}" in res: res = res.replace("{{password}}", self.credentials.get("p", ""))
+        if "${PASSWORD}" in res: res = res.replace("${PASSWORD}", self.credentials.get("p", ""))
         if "{{email}}" in res: res = res.replace("{{email}}", self.credentials.get("eu", ""))
         return res
 
-    async def type(self, locator: str, text: str, clear: bool = True) -> None:
+    async def type(self, locator: str, text: str, clear: bool = True, extra: Optional[Dict[str, Any]] = None) -> None:
+        start_ts = time.time()
         resolved_text = self._resolve_text(text)
         resolved_loc = await self._resolve_locator(locator)
-        self._log_action("type", {"locator": resolved_loc, "text": resolved_text, "original_ref": str(locator)})
         # Use escaped text for shell command
         safe_text = resolved_text.replace('"', '\\"')
         await self.run_cmd(f"fill {locator} \"{safe_text}\"")
-        await self._push_live_update(f"Typed in {resolved_loc}")
+        self._log_action("type", {"locator": resolved_loc, "text": resolved_text, "original_ref": str(locator)}, start_ts=start_ts)
+        await self._push_live_update(f"Typed in {resolved_loc}", extra=extra)
 
-    async def navigate(self, url: str) -> None:
-        self._log_action("navigate", {"url": url})
-        await self.run_cmd(f"open \"{url}\"")
+    async def navigate(self, url: str, extra: Optional[Dict[str, Any]] = None) -> None:
+        start_ts = time.time()
+        # Set larger viewport to see more elements
+        await self.run_cmd("set viewport 1920 1080")
+        await self.run_cmd(f"open \"{url}\" --ignore-https-errors")
+        self._log_action("navigate", {"url": url}, start_ts=start_ts)
         await asyncio.sleep(2)
-        await self._push_live_update(f"Navigated to {url}")
+        await self._push_live_update(f"Navigated to {url}", extra=extra)
 
-    async def scroll_to(self, direction: str) -> None:
-        self._log_action("scroll", {"direction": direction})
+    async def scroll_to(self, direction: str, extra: Optional[Dict[str, Any]] = None) -> None:
         await self.run_cmd(f"scroll {direction} 500")
-        await self._push_live_update(f"Scrolled {direction}")
+        self._log_action("scroll", {"direction": direction})
+        await self._push_live_update(f"Scrolled {direction}", extra=extra)
 
-    async def scroll_into_view(self, locator: str) -> None:
+    async def scroll_into_view(self, locator: str, extra: Optional[Dict[str, Any]] = None) -> None:
         resolved = await self._resolve_locator(locator)
-        self._log_action("scroll_into_view", {"locator": resolved, "original_ref": str(locator)})
         await self.run_cmd(f"scrollintoview {locator}")
-        await self._push_live_update(f"Scrolled {resolved} into view")
+        self._log_action("scroll_into_view", {"locator": resolved, "original_ref": str(locator)})
+        await self._push_live_update(f"Scrolled {resolved} into view", extra=extra)
 
     async def find(self, locator: str, timeout: int = 10) -> Any:
         res = await self.run_cmd(f"get box {locator} --json")

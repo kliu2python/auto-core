@@ -142,10 +142,12 @@ You MUST return your analysis EXACTLY in the following JSON format. Do not inclu
         report_path = self.report_dir / "ui_verification_report.md"
         total_steps = len(self.assessments)
         avg_score = sum(a["total_score"] for a in self.assessments) / total_steps
-        failed_steps = [a for a in self.assessments if not a["is_ui_acceptable"]]
         
-        status = "PASS" if not failed_steps and avg_score >= 30 else "WARNING"
-        if any(f for a in failed_steps for f in a["findings"] if f["severity"] == "Critical"):
+        if avg_score >= 30:
+            status = "PASS"
+        elif avg_score >= 15:
+            status = "WARNING"
+        else:
             status = "FAIL"
 
         md = f"# UI Verification Report\n**Task ID:** {self.task_id}\n**Overall Status:** {status}\n**Average Score:** {avg_score:.2f} / 40\n"
