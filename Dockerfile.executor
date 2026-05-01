@@ -48,6 +48,10 @@ RUN playwright install chromium
 
 # Copy the tools and make sure they are accessible
 COPY app /app/app
+COPY agent-mobile /app/agent-mobile
+
+# Install agent-mobile CLI in editable mode
+RUN pip install -e /app/agent-mobile
 
 # Set PYTHONPATH to allow importing from the root
 ENV PYTHONPATH=/app

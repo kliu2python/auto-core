@@ -8,6 +8,7 @@ from datetime import datetime
 
 from app.engine.soar.core.driver.playwright_driver import PlaywrightDriver
 from app.engine.soar.core.driver.appium_driver import AppiumDriver
+from app.engine.soar.core.driver.mobile_cli_driver import MobileCLIDriver
 from app.engine.soar.core.mobile.clients import GADSClient, EmulatorCloudClient
 from app.engine.tools.uiux_evaluator import UIUXEvaluator
 from app.engine.agent.thinker import Thinker
