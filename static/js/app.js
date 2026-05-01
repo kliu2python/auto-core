@@ -1344,6 +1344,7 @@ document.querySelectorAll('.side-btn').forEach(btn => {
         else if (t === 'tab-profile') ProfileView.load();
         else if (t === 'tab-admin-users') AdminPanel.load('users');
         else if (t === 'tab-admin-groups') AdminPanel.load('groups');
+        else if (t === 'tab-runners') { Runners.load(); }
         else if (t === 'tab-admin-tools') ToolManagement.load();
     };
 });
