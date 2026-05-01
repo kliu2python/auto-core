@@ -181,7 +181,7 @@ const UI = {
         const h = document.getElementById('mission-header'), b = document.getElementById('mission-body'), f = document.getElementById('mission-footer');
         if (!h || !b || !f || h.innerHTML !== "") return;
         h.innerHTML = `<div class="table-header-row"><div class="header-title-box"><i data-lucide="list"></i><h2>Mission Control</h2></div><div class="search-wrapper"><input type="text" id="taskSearch" placeholder="Search mission..." value="${State.searchQuery}"></div><div class="filter-controls"><select id="statusFilter"><option value="all">All</option><option value="planning">Planning</option><option value="ready">Ready</option><option value="running">Running</option><option value="completed">Completed</option><option value="achieved">Achieved</option><option value="failed">Failed</option></select></div><button class="btn btn-blue btn-header" onclick="State.stage=1; State.taskId=''; MissionView.render()"><i data-lucide="plus"></i> New</button></div>`;
-        b.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>Goal</th><th style="width:100px">Group</th><th style="width:100px">Creator</th><th style="width:100px">Started</th><th style="width:100px">Finished</th><th style="width:120px">Status</th><th style="width:180px">Actions</th></tr></thead><tbody id="task-table-body"><tr><td colspan="7" style="text-align:center; padding:40px; color:var(--text-muted)">Loading missions...</td></tr></tbody></table></div>`;
+        b.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>Mission</th><th style="width:100px">Group</th><th style="width:100px">Creator</th><th style="width:100px">Started</th><th style="width:100px">Finished</th><th style="width:120px">Status</th><th style="width:180px">Actions</th></tr></thead><tbody id="task-table-body"><tr><td colspan="7" style="text-align:center; padding:40px; color:var(--text-muted)">Loading missions...</td></tr></tbody></table></div>`;
         f.innerHTML = `<div class="pagination" id="task-pagination"></div>`;
         document.getElementById('taskSearch').oninput = (e) => { State.searchQuery = e.target.value; State.currentPage = 1; this.renderTable(); };
         document.getElementById('statusFilter').onchange = (e) => { State.statusFilter = e.target.value; State.currentPage = 1; this.renderTable(); };
@@ -237,15 +237,27 @@ const UI = {
             });
         };
 
+        const getStatusColor = (status) => {
+            const colors = {
+                'completed': '#059669',    // green
+                'achieved': '#7c3aed',     // purple
+                'ready': '#ea580c',        // orange
+                'failed': '#dc2626',       // red
+                'pending': '#475569',      // gray
+                'planning': '#2563eb',     // blue
+                'running': '#0284c7'       // light blue
+            };
+            return colors[status] || '#475569';
+        };
+
         body.innerHTML = pageData.map(t => `<tr>
-            <td style="font-weight:600">${t.goal}</td>
+            <td style="font-weight:600">${t.mission || t.goal}</td>
             <td><span class="badge" style="background:#f1f5f9; color:#475569">${t.group}</span></td>
             <td>${t.creator}</td>
             <td style="font-weight:600; font-size:13px">${fmtPST(t.started_at)}</td>
             <td style="font-weight:600; font-size:13px">${fmtPST(t.finished_at)}</td>
             <td>
-                <span class="badge ${t.status==='completed'?'badge-green':(t.status==='achieved'?'badge-purple':(t.status==='ready'?'badge-orange':(t.status==='failed'?'badge-red':'badge-blue')))}">${t.status}</span>
-                ${t.status === 'failed' && t.failure_reason ? `<div style="font-size:10px; color:var(--danger); margin-top:4px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" title="${t.failure_reason}">${t.failure_reason}</div>` : ''}
+                <span class="badge" style="background:${getStatusColor(t.status)}20; color:${getStatusColor(t.status)}; font-weight:600; font-size:13px; text-transform:capitalize">${t.status}</span>
             </td>
             <td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Open" onclick="MissionLogic.openTask('${t.id}')"><i data-lucide="external-link"></i></button>${(t.is_mine || State.role === 'admin') ? `<button class="btn btn-outline btn-icon-only" style="${t.is_public ? 'color:var(--primary); border-color:var(--primary); background:rgba(0,112,243,0.1)' : ''}" title="${t.is_public ? 'Unshare' : 'Share with Group'}" onclick="MissionLogic.shareTask('${t.id}', ${!t.is_public})"><i data-lucide="${t.is_public ? 'users-2' : 'share-2'}"></i></button>` : ''}${['ready','failed','planning'].includes(t.status) ? `<button class="btn btn-outline btn-icon-only" title="Regenerate" onclick="MissionLogic.replanTask('${t.id}')"><i data-lucide="rotate-cw"></i></button>` : ''}<button class="btn btn-red-outline btn-icon-only" title="Delete" onclick="MissionLogic.deleteTask('${t.id}')"><i data-lucide="trash-2"></i></button></div></td>
         </tr>`).join('');
@@ -318,10 +330,46 @@ const UI = {
                     });
                 }
 
+                // Analyze failure reason and extract summary
+                const analyzeFailure = (reason) => {
+                    if (!reason) return { summary: 'Unknown error', errorType: 'error' };
+                    const lower = reason.toLowerCase();
+                    if (lower.includes('404') && lower.includes('docker')) return { summary: 'Docker image not found', errorType: 'docker' };
+                    if (lower.includes('404')) return { summary: 'Resource not found', errorType: 'not-found' };
+                    if (lower.includes('timeout')) return { summary: 'Connection timeout', errorType: 'timeout' };
+                    if (lower.includes('connection')) return { summary: 'Connection error', errorType: 'connection' };
+                    if (lower.includes('permission') || lower.includes('authorized')) return { summary: 'Permission denied', errorType: 'auth' };
+                    if (lower.includes('out of memory') || lower.includes('oom')) return { summary: 'Out of memory', errorType: 'memory' };
+                    return { summary: 'Execution failed', errorType: 'error' };
+                };
+
                 reg.innerHTML = `
                 <div class="card form-card">
                     <h3>${isReview ? 'Mission Configuration' : 'Initialize Mission'}</h3>
-                    ${!isReview ? `
+                    ${isReview && State.failureReason ? `
+                    <div style="background:rgba(239, 68, 68, 0.1); border:1px solid var(--danger); border-radius:8px; margin-bottom:20px; overflow:hidden">
+                        <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 16px; cursor:pointer; user-select-none" onclick="toggleFailureDetails()">
+                            <div style="display:flex; align-items:center; gap:8px; color:var(--danger); font-weight:600">
+                                <i data-lucide="circle-alert" style="width:18px; height:18px"></i>
+                                <span>Mission Failed: ${analyzeFailure(State.failureReason).summary}</span>
+                            </div>
+                            <span id="failure-toggle" style="font-size:12px; color:var(--danger); font-weight:500">Show more</span>
+                        </div>
+                        <div id="failure-details" style="display:none; padding:0 16px 16px; font-size:13px; color:var(--text-secondary); border-top:1px solid rgba(239, 68, 68, 0.3); margin-top:8px; padding-top:12px; white-space:pre-wrap; word-break:break-word; max-height:300px; overflow-y:auto">${State.failureReason || ''}</div>
+                    </div>` : ''}
+                    ${isReview ? `
+                    <div class="form-group-row">
+                        <label>Target Group</label>
+                        <select id="groupSelect" onchange="MissionLogic.checkConfigChanges()"></select>
+                    </div>
+                    <div class="form-group-row">
+                        <label>Group Credentials</label>
+                        <select id="credSelect" onchange="MissionLogic.checkConfigChanges()"></select>
+                    </div>
+                    <div class="form-group-row">
+                        <label>Config Map (Env Vars)</label>
+                        <select id="configMapSelect" onchange="MissionLogic.checkConfigChanges()"></select>
+                    </div>` : `
                     <div class="form-group-row">
                         <label>Target Group</label>
                         <select id="groupSelect"></select>
@@ -333,16 +381,37 @@ const UI = {
                     <div class="form-group-row">
                         <label>Config Map (Env Vars)</label>
                         <select id="configMapSelect"></select>
-                    </div>` : ''}
+                    </div>`}
                     <div class="form-group-row">
                         <label>Target URL</label>
-                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" ${isReview ? 'disabled' : ''}>
+                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" ${isReview ? 'oninput="MissionLogic.checkConfigChanges()"' : 'onchange="MissionLogic.checkConfigChanges()"'}>
                     </div>
                     <div class="form-group">
-                        <label>Mission Goal</label>
-                        <textarea id="goalInput" placeholder="Describe..." style="width:100%; height:120px" ${isReview ? 'readonly' : ''}>${isReview ? State.taskGoal : ''}</textarea>
+                        <label>Mission (max 60 chars)</label>
+                        <input type="text" id="missionInput" placeholder="Enter mission subject..." value="${isReview ? State.taskMission : ''}" maxlength="60" style="width:100%; font-size:14px; padding:10px 12px; box-sizing:border-box" ${isReview ? 'oninput="MissionLogic.checkConfigChanges()"' : 'oninput="MissionLogic.checkConfigChanges()"'}>
                     </div>
-                    ${!isReview ? `
+                    <div class="form-group">
+                        <label>Goal</label>
+                        <textarea id="goalInput" placeholder="Describe..." style="width:100%; height:120px" ${isReview ? 'oninput="MissionLogic.checkConfigChanges()"' : 'oninput="MissionLogic.checkConfigChanges()"'}>${isReview ? State.taskGoal : ''}</textarea>
+                    </div>
+                    ${isReview ? `
+                    <div style="margin-top:24px; display:flex; flex-direction:column; gap:12px; padding:12px; background:var(--background); border-radius:var(--radius-md)">
+                        <div style="display:flex; align-items:center; gap:10px">
+                            <input type="checkbox" id="uiuxToggle" ${State.originalTask?.enable_uiux ? 'checked' : ''} style="width:18px; height:18px; margin:0; cursor:pointer" onchange="MissionLogic.checkConfigChanges()">
+                            <label for="uiuxToggle" style="font-size:13px; font-weight:600; cursor:pointer; color:var(--text-secondary)">Enable AI UI/UX Verification (Skill)</label>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:10px">
+                            <input type="checkbox" id="publicToggle" ${State.originalTask?.is_public ? 'checked' : ''} style="width:18px; height:18px; margin:0; cursor:pointer" onchange="MissionLogic.checkConfigChanges()">
+                            <label for="publicToggle" style="font-size:13px; font-weight:600; cursor:pointer; color:var(--text-secondary)">Make Public</label>
+                        </div>
+                    </div>
+                    <div id="config-action-buttons" style="display: ${State.hasChanges ? 'none' : 'flex'}; flex-direction: column; gap: 12px; width: 100%; margin-top: 32px;">
+                        <button class="btn btn-blue" style="width:100%; height:48px; justify-content:center" onclick="MissionLogic.goToStrategy()"><i data-lucide="arrow-right"></i> Go to Strategy</button>
+                        <button class="btn btn-outline" style="width:100%; height:48px; justify-content:center" onclick="MissionLogic.goToExecution()"><i data-lucide="play"></i> Go to Execute</button>
+                        <button class="btn btn-outline" style="width:100%; height:48px; justify-content:center" onclick="MissionLogic.goToValidate()"><i data-lucide="circle-check"></i> Go to Validate</button>
+                    </div>
+                    <button id="config-restart-button" style="display: ${State.hasChanges ? 'flex' : 'none'}; width:100%; margin-top:32px; height:48px; justify-content:center" class="btn btn-blue" onclick="MissionLogic.restartOrchestration()"><i data-lucide="refresh-cw"></i> Re-Start Orchestration</button>
+                </div>` : `
                     <div class="form-group">
                         <label>Generation Mode</label>
                         <div style="display:flex; gap:16px; margin-top:8px">
@@ -360,8 +429,9 @@ const UI = {
                             <label for="publicToggle" style="font-size:13px; font-weight:600; cursor:pointer; color:var(--text-secondary)">Make Public</label>
                         </div>
                     </div>
-                    <button class="btn btn-blue" style="width:100%; margin-top:32px; height:48px; justify-content:center" onclick="MissionLogic.createNewTask()"><i data-lucide="zap"></i> Start Orchestration</button>` : ''}
-                </div>`; break;
+                    <button class="btn btn-blue" style="width:100%; margin-top:32px; height:48px; justify-content:center" onclick="MissionLogic.createNewTask()"><i data-lucide="zap"></i> Start Orchestration</button>
+                </div>`}
+                `; break;
             case 2:
                 if (!State.plan) reg.innerHTML = `<div class="card" style="text-align:center; padding:80px"><div class="spinner" style="margin:0 auto"></div><p style="margin-top:20px; font-weight:600">AI is thinking...</p><button class="btn btn-outline" style="margin-top:30px; font-size:12px" onclick="MissionLogic.replanTask('${State.taskId}')"><i data-lucide="refresh-cw"></i> Stuck? Force Re-trigger</button></div>`;
                 else {
@@ -463,9 +533,71 @@ const UI = {
                     </div>`;
 
                 setTimeout(() => MissionLogic.initVideoSync(), 100);
-                break;        }        const gs = document.getElementById('groupSelect');
-        if (gs) Auth.fetch('/groups/list').then(r=>r.json()).then(data => gs.innerHTML = data.map(g=>`<option value="${g.id}">${g.name}</option>`).join(''));
+                break;
+        }
+
+        // Populate selects for review mode (Configuration view)
+        const isReview = State.stage === 1 && State.taskId;
+        if (isReview) {
+            // Populate after a short delay to ensure DOM is ready
+            setTimeout(() => {
+                const gs = document.getElementById('groupSelect');
+                const cs = document.getElementById('credSelect');
+                const cms = document.getElementById('configMapSelect');
+
+                console.log('Review mode - populating selects...', { gs, cs, cms, originalTask: State.originalTask });
+
+                if (gs && cs && cms) {
+                    Promise.all([
+                        Auth.fetch('/groups/list').then(r => r.json()),
+                        Auth.fetch('/credentials').then(r => r.json())
+                    ]).then(([groups, credentials]) => {
+                        console.log('Groups:', groups, 'Credentials:', credentials);
+
+                        // Populate groups
+                        gs.innerHTML = groups.map(g => `<option value="${g.id}" ${g.id === State.originalTask?.group_id ? 'selected' : ''}>${g.name}</option>`).join('');
+                        console.log('Group select populated, current value:', gs.value);
+
+                        // Filter credentials by group
+                        const groupCredentials = credentials.filter(c => c.group_id === State.originalTask?.group_id);
+                        cs.innerHTML = '<option value="">-- Manual --</option>' + groupCredentials.map(c =>
+                            `<option value="${c.id}" ${c.id === State.originalTask?.credential_id ? 'selected' : ''}>${c.name}</option>`
+                        ).join('');
+                        console.log('Credential select populated, current value:', cs.value);
+
+                        // Populate config maps for group
+                        Auth.fetch('/config-maps').then(r => r.json()).then(maps => {
+                            const filtered = maps.filter(m => m.group_id === State.originalTask?.group_id);
+                            cms.innerHTML = '<option value="">-- None --</option>' + filtered.map(m =>
+                                `<option value="${m.id}" ${m.id === State.originalTask?.config_map_id ? 'selected' : ''}>${m.name} (${m.filename})</option>`
+                            ).join('');
+                            console.log('ConfigMap select populated, current value:', cms.value);
+                        });
+                    });
+                } else {
+                    console.error('Could not find select elements');
+                }
+            }, 100);
+        }
+
+        // Only populate groups if not in review mode (review mode has its own population)
+        const isReviewMode = State.stage === 1 && State.taskId;
+        const gs = document.getElementById('groupSelect');
+        if (gs && !isReviewMode) {
+            Auth.fetch('/groups/list').then(r=>r.json()).then(data => gs.innerHTML = data.map(g=>`<option value="${g.id}">${g.name}</option>`).join(''));
+        }
         lucide.createIcons({ props: { query: '#stage-region' } });
+
+        // Re-render icons when failure details is toggled
+        window.toggleFailureDetails = function() {
+            const details = document.getElementById('failure-details');
+            const toggle = document.getElementById('failure-toggle');
+            if (details && toggle) {
+                details.style.display = details.style.display === 'none' ? 'block' : 'none';
+                toggle.textContent = toggle.textContent === 'Show less' ? 'Show more' : 'Show less';
+                lucide.createIcons();
+            }
+        };
     }
 };
 
@@ -481,16 +613,17 @@ const MissionLogic = {
         const mode = document.querySelector('input[name="genMode"]:checked').value;
         const credVal = document.getElementById('credSelect').value;
         const configMapVal = document.getElementById('configMapSelect').value;
-        const p = { 
-            url: document.getElementById('urlInput').value, 
-            goal: document.getElementById('goalInput').value, 
-            group_id: parseInt(document.getElementById('groupSelect').value), 
+        const p = {
+            url: document.getElementById('urlInput').value,
+            goal: document.getElementById('goalInput').value,
+            mission: document.getElementById('missionInput').value,
+            group_id: parseInt(document.getElementById('groupSelect').value),
             credential_id: credVal ? parseInt(credVal) : null,
             config_map_id: configMapVal ? parseInt(configMapVal) : null,
-            is_public: document.getElementById('publicToggle').checked, 
+            is_public: document.getElementById('publicToggle').checked,
             enable_uiux: document.getElementById('uiuxToggle').checked,
             generation_mode: mode
-        };        
+        };
         UI.toast('Initializing mission strategy...', 'info', 'init_mission');
         try {
             const res = await (await Auth.fetch('/tasks', { method: 'POST', body: JSON.stringify(p) })).json();
@@ -501,33 +634,61 @@ const MissionLogic = {
     },
     async openTask(tid) {
         const t = await (await Auth.fetch(`/tasks/${tid}`)).json();
-        State.taskId = t.id; State.plan = t.plan; State.taskStatus = t.status;
-        State.taskUrl = t.url; State.taskGoal = t.goal;
-        State.stage = t.status === 'planning' ? 2 : (t.status === 'running' ? 3 : (t.status === 'completed' ? 4 : 2));
-        
+        State.taskId = t.id;
+        State.plan = t.plan;
+        State.taskStatus = t.status;
+        State.taskUrl = t.url;
+        State.taskMission = t.mission;
+        State.taskGoal = t.goal;
+        State.taskGroup = t.group || 'Global';
+        State.taskCredential = t.credential ? t.credential.name : 'Manual';
+        State.taskConfigMap = t.config_map ? t.config_map.name : 'None';
+        // Store original values for change detection
+        State.originalTask = {
+            url: t.url,
+            mission: t.mission,
+            goal: t.goal,
+            group_id: t.group_id,
+            credential_id: t.credential_id,
+            config_map_id: t.config_map_id,
+            is_public: t.is_public,
+            enable_uiux: t.enable_uiux || true,
+            generation_mode: t.generation_mode || 'fuzzy'
+        };
+        State.hasChanges = false; // Reset change flag
+        // Always go to stage 1 (Configuration) when opening a task
+        State.stage = 1;
+
         // Load report history for any task that has started
         if (['running', 'completed', 'failed'].includes(t.status)) {
             const report = await (await Auth.fetch(`/tasks/${tid}/report`)).json();
             State.history = report.history || [];
             State.timeline = report.timeline || [];
             State.uiux = report.uiux || null;
+            State.failureReason = t.failure_reason || null;
         } else {
             State.history = [];
             State.timeline = [];
             State.uiux = null;
+            State.failureReason = null;
         }
-        
+
         MissionView.render();
-        if (State.stage === 3 || (State.stage === 2 && t.status === 'planning')) this.connectWebSocket(tid);
+        // Don't auto-connect WebSocket, user needs to re-start from Configuration
     },
-    setStage(s) { 
+    setStage(s) {
         if (State.taskId) {
             const runningStates = ['planning', 'running', 'ready'];
             if (runningStates.includes(State.taskStatus)) {
                 UI.toast(`Mission is ${State.taskStatus}, cannot change stage.`, 'warning');
                 return;
             }
-            State.stage = s; MissionView.render(); 
+            // Prevent navigation if there are unsaved changes in Configuration view
+            if (State.hasChanges && s !== 1) {
+                UI.toast('Please save changes in Configuration first', 'warning');
+                return;
+            }
+            State.stage = s; MissionView.render();
         }
     },
     async deleteTask(tid) {
@@ -569,11 +730,118 @@ const MissionLogic = {
             console.error('Dispatch failed:', e);
             // Error toast is already shown by Auth.fetch
         }
-    },    async replanTask(tid) {
+    },    replanTask(tid) {
         UI.confirm(`Regenerate?`, async () => {
             const res = await Auth.fetch(`/tasks/${tid}/replan`, { method: 'POST' });
             if (res.ok) { UI.toast('Triggered', 'success'); if (State.taskId === tid) { State.plan = null; State.stage = 2; MissionView.render(); this.connectWebSocket(tid); } else MissionView.loadDashboardData(); }
         });
+    },
+    // Check for configuration changes
+    checkConfigChanges() {
+        if (!State.originalTask) {
+            State.hasChanges = false;
+            return;
+        }
+
+        const urlInput = document.getElementById('urlInput');
+        const missionInput = document.getElementById('missionInput');
+        const goalInput = document.getElementById('goalInput');
+        const uiuxToggle = document.getElementById('uiuxToggle');
+        const publicToggle = document.getElementById('publicToggle');
+        const groupSelect = document.getElementById('groupSelect');
+        const credSelect = document.getElementById('credSelect');
+        const configMapSelect = document.getElementById('configMapSelect');
+
+        const current = {
+            url: urlInput ? urlInput.value : '',
+            mission: missionInput ? missionInput.value : '',
+            goal: goalInput ? goalInput.value : '',
+            enable_uiux: uiuxToggle ? uiuxToggle.checked : true,
+            is_public: publicToggle ? publicToggle.checked : false,
+            group_id: groupSelect ? parseInt(groupSelect.value) : null,
+            credential_id: credSelect ? (credSelect.value ? parseInt(credSelect.value) : null) : null,
+            config_map_id: configMapSelect ? (configMapSelect.value ? parseInt(configMapSelect.value) : null) : null
+        };
+
+        State.hasChanges = (
+            current.url !== State.originalTask.url ||
+            current.mission !== State.originalTask.mission ||
+            current.goal !== State.originalTask.goal ||
+            current.enable_uiux !== State.originalTask.enable_uiux ||
+            current.is_public !== State.originalTask.is_public ||
+            current.group_id !== State.originalTask.group_id ||
+            current.credential_id !== State.originalTask.credential_id ||
+            current.config_map_id !== State.originalTask.config_map_id
+        );
+
+        // Update button visibility without full re-render
+        const actionButtons = document.getElementById('config-action-buttons');
+        if (actionButtons) {
+            actionButtons.style.display = State.hasChanges ? 'none' : 'flex';
+            const restartBtn = document.getElementById('config-restart-button');
+            if (restartBtn) restartBtn.style.display = State.hasChanges ? 'flex' : 'none';
+        }
+    },
+    // Navigate to stages (only allowed if no changes)
+    goToStrategy() {
+        if (State.hasChanges) {
+            UI.toast('Please save changes first', 'warning');
+            return;
+        }
+        State.stage = 2;
+        MissionView.render();
+    },
+    goToExecution() {
+        if (State.hasChanges) {
+            UI.toast('Please save changes first', 'warning');
+            return;
+        }
+        State.stage = 3;
+        MissionView.render();
+    },
+    goToValidate() {
+        if (State.hasChanges) {
+            UI.toast('Please save changes first', 'warning');
+            return;
+        }
+        State.stage = 4;
+        MissionView.render();
+    },
+    // Re-start orchestration with changed config
+    async restartOrchestration() {
+        const urlInput = document.getElementById('urlInput');
+        const missionInput = document.getElementById('missionInput');
+        const goalInput = document.getElementById('goalInput');
+        const uiuxToggle = document.getElementById('uiuxToggle');
+        const publicToggle = document.getElementById('publicToggle');
+        const groupSelect = document.getElementById('groupSelect');
+        const credSelect = document.getElementById('credSelect');
+        const configMapSelect = document.getElementById('configMapSelect');
+
+        const p = {
+            url: urlInput ? urlInput.value : State.taskUrl,
+            mission: missionInput ? missionInput.value : State.taskMission,
+            goal: goalInput ? goalInput.value : State.taskGoal,
+            enable_uiux: uiuxToggle ? uiuxToggle.checked : true,
+            is_public: publicToggle ? publicToggle.checked : false,
+            group_id: groupSelect ? parseInt(groupSelect.value) : null,
+            credential_id: credSelect ? (credSelect.value ? parseInt(credSelect.value) : null) : null,
+            config_map_id: configMapSelect ? (configMapSelect.value ? parseInt(configMapSelect.value) : null) : null
+        };
+
+        UI.toast('Restarting orchestration...', 'info');
+        try {
+            const res = await (await Auth.fetch(`/tasks/${State.taskId}/replan`, {
+                method: 'POST',
+                body: JSON.stringify(p)
+            })).json();
+            State.plan = null;
+            State.stage = 2;
+            MissionView.render();
+            UI.toast('Orchestration restarted', 'success');
+        } catch (e) {
+            UI.toast('Failed to restart: ' + e.message, 'error');
+        }
     },
     updateStep(index, val) { State.plan.steps[index].description = val; },
     removeStep(index) { State.plan.steps.splice(index, 1); MissionView.render(); },
@@ -2745,3 +3013,15 @@ document.addEventListener('DOMContentLoaded', () => {
         else if (t === 'tab-cases') CaseArchive.load();
     }
 });
+
+// Expose objects to global scope for onclick handlers
+window.MissionLogic = MissionLogic;
+window.MissionView = MissionView;
+window.Generator = Generator;
+window.State = State;
+window.UI = UI;
+window.Auth = Auth;
+window.Onboarding = Onboarding;
+window.CaseArchive = CaseArchive;
+window.CommunityCenter = CommunityCenter;
+window.ToolManagement = ToolManagement;

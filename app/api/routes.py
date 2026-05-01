@@ -190,7 +190,7 @@ def register(u: str = Body(...), p: str = Body(...), g_ids: list = Body([]), db:
     return {"status": "success"}
 
 @router.post("/tasks")
-async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int = Body(...), credential_id: Optional[int] = Body(None), config_map_id: Optional[int] = Body(None), is_public: bool = Body(False), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def create_task(url: str = Body(...), goal: str = Body(...), mission: str = Body(None), group_id: int = Body(...), credential_id: Optional[int] = Body(None), config_map_id: Optional[int] = Body(None), is_public: bool = Body(False), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     # Authorization Check: Ensure user belongs to the group OR is admin
     user_group_ids = [g.id for g in current_user.groups]
     if current_user.role != "admin" and group_id not in user_group_ids:
@@ -199,26 +199,31 @@ async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int
             detail="You do not have permission to create a mission in this group."
         )
 
+    # Enforce 60 char limit on mission
+    if mission:
+        mission = mission[:60]
+
     # 1. Immediately create PENDING record
     task_id = f"task_{uuid.uuid4().hex[:8]}"
     new_task = Task(
-        id=task_id, 
-        url=url, 
-        goal=goal, 
-        group_id=group_id, 
+        id=task_id,
+        url=url,
+        goal=goal,
+        mission=mission or goal[:60],  # Default mission from goal if not provided
+        group_id=group_id,
         credential_id=credential_id,
         config_map_id=config_map_id,
-        creator_id=current_user.id, 
-        status="planning", 
-        is_public=is_public, 
+        creator_id=current_user.id,
+        status="planning",
+        is_public=is_public,
         generation_mode=generation_mode
     )
     db.add(new_task); db.commit()
-    
+
     # 2. Asynchronously send to MQ for AI plan generation
     from app.engine.worker import generate_planning_task
     generate_planning_task.delay(url, goal, task_id, generation_mode, config_map_id)
-    
+
     return {"status": "planning_dispatched", "task_id": task_id}
 
 @router.get("/projects")
@@ -243,15 +248,16 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
             )
         ).all()
     return [{
-        "id": t.id, 
-        "goal": t.goal, 
-        "status": t.status, 
-        "creator": t.creator.username if t.creator else "System", 
-        "group": t.group.name if t.group else "Global", 
-        "is_mine": t.creator_id == current_user.id, 
-        "created_at": t.created_at.isoformat(), 
-        "started_at": t.started_at.isoformat() if t.started_at else None, 
-        "finished_at": t.finished_at.isoformat() if t.finished_at else None, 
+        "id": t.id,
+        "mission": t.mission,
+        "goal": t.goal,
+        "status": t.status,
+        "creator": t.creator.username if t.creator else "System",
+        "group": t.group.name if t.group else "Global",
+        "is_mine": t.creator_id == current_user.id,
+        "created_at": t.created_at.isoformat(),
+        "started_at": t.started_at.isoformat() if t.started_at else None,
+        "finished_at": t.finished_at.isoformat() if t.finished_at else None,
         "is_public": t.is_public,
         "failure_reason": t.failure_reason
     } for t in tasks]
@@ -260,7 +266,26 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
 async def get_task_detail(task_id: str, db: Session = Depends(get_db)):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task: raise HTTPException(status_code=404)
-    return {"id": task.id, "url": task.url, "goal": task.goal, "status": task.status, "plan": json.loads(task.plan) if task.plan else None, "is_public": task.is_public, "started_at": task.started_at.isoformat() if task.started_at else None, "finished_at": task.finished_at.isoformat() if task.finished_at else None}
+    return {
+        "id": task.id,
+        "url": task.url,
+        "mission": task.mission,
+        "goal": task.goal,
+        "status": task.status,
+        "plan": json.loads(task.plan) if task.plan else None,
+        "is_public": task.is_public,
+        "enable_uiux": task.enable_uiux,
+        "generation_mode": task.generation_mode,
+        "failure_reason": task.failure_reason,
+        "group_id": task.group_id,
+        "group": task.group.name if task.group else "Global",
+        "credential_id": task.credential_id,
+        "credential": {"name": task.credential.name} if task.credential else None,
+        "config_map_id": task.config_map_id,
+        "config_map": {"name": task.config_map.name} if task.config_map else None,
+        "started_at": task.started_at.isoformat() if task.started_at else None,
+        "finished_at": task.finished_at.isoformat() if task.finished_at else None
+    }
 
 @router.put("/tasks/{task_id}/share")
 async def share_task(task_id: str, is_public: bool = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):

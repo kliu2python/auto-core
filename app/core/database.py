@@ -53,6 +53,7 @@ class Credential(Base):
 class Task(Base):
     __tablename__ = "tasks"
     id = Column(String, primary_key=True) # task_xxxx
+    mission = Column(Text)  # New field: Mission subject
     url = Column(String)
     goal = Column(Text)
     status = Column(String, default="pending") # pending, planning, running, completed, failed
