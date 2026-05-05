@@ -973,7 +973,6 @@ def generate_case_script(case: ComposedTestCase, db: Session):
     base_url = case.url or "https://auto-core.qa.fortinet-us.com" # Fallback if empty
     
     # 1. Generate conftest.py with a 'config' fixture
-    # This fixture reads from the local {script_id}.json metadata
     conftest_content = f"""import pytest
 import json
 import os
@@ -988,7 +987,7 @@ def config():
 """
     (case_dir / "conftest.py").write_text(conftest_content, encoding="utf-8")
 
-    # 2. Generate Python Script (Lego/Mixed Mode)
+    # 2. Generate Python Script (Mixed Mode: Direct Imports + SOAR Services)
     py_content = f"""import os
 import cv2
 import numpy as np
@@ -999,14 +998,23 @@ import asyncio
 import pytest
 from playwright.sync_api import sync_playwright
 from app.engine.soar.core.driver.playwright_driver import PlaywrightDriver
-from app.engine.soar.registry import registry
+
+# Directly import SOAR services for better readability and grouping
+from app.engine.soar.services.web import WebPortalService
+from app.engine.soar.services.fgt import FgtWebService
+from app.engine.soar.services.fic import FicWebService
 
 class CaseRunner:
-    def __init__(self, page, assets_dir):
+    def __init__(self, page, assets_dir, task_id):
         self.page = page
         self.assets_dir = assets_dir
-        self.driver = PlaywrightDriver("{case.id}") 
+        self.driver = PlaywrightDriver(task_id)
         self.driver.page = page 
+        
+        # Initialize SOAR services
+        self.web = WebPortalService(self.driver)
+        self.fgt = FgtWebService(self.driver)
+        self.fic = FicWebService(self.driver)
         
     def find_and_act(self, img_name, action="click", text=None):
         img_path = os.path.join(self.assets_dir, img_name)
@@ -1044,12 +1052,13 @@ def test_run_case(config):
     # assets are in the same folder
     assets = os.path.dirname(__file__)
     target_url = config.get("url") or "{base_url}"
+    task_id = config.get("task_id", "{script_id}")
     
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={{"width": 1920, "height": 1080}})
         page.goto(target_url)
-        runner = CaseRunner(page, assets)
+        runner = CaseRunner(page, assets, task_id)
         
         # Initialize driver for Lego blocks
         runner.driver.credentials = config.get("credentials", {{}})
@@ -1065,16 +1074,38 @@ def test_run_case(config):
             py_content += f"            success = runner.find_and_act('{s['crop_image']}', action='{action or 'click'}')\n"
             py_content += f"            if not success: pytest.fail('Failed to find visual target {s['crop_image']}')\n"
         elif action:
+            service_parts = action.split('.')
+            service_name = service_parts[0] if len(service_parts) > 1 else None
+            method_name = service_parts[1] if len(service_parts) > 1 else action
+            
             py_content += f"            print('Executing Lego Block: {action}')\n"
             py_content += f"            try:\n"
             py_content += f"                loop = asyncio.get_event_loop()\n"
-            py_content += f"                loop.run_until_complete(registry.execute('{action}', runner.driver, **{params}))\n"
+            if service_name and service_name in ['fgt', 'web', 'fic']:
+                py_content += f"                res = loop.run_until_complete(runner.{service_name}.{method_name}(**{params}))\n"
+                py_content += f"                if not res.success: pytest.fail(res.message)\n"
+            else:
+                py_content += f"                from app.engine.soar.registry import registry\n"
+                py_content += f"                loop.run_until_complete(registry.execute('{action}', runner.driver, **{params}))\n"
             py_content += f"            except Exception as e: pytest.fail(f'Lego execution failed: {{e}}')\n"
         
         py_content += "            page.wait_for_timeout(1000)\n"
             
     py_content += "\n        browser.close()\n\nif __name__ == '__main__':\n    import pytest\n    pytest.main([__file__, '--alluredir=./allure-results'])"
     (case_dir / f"test_{script_id}.py").write_text(py_content, encoding="utf-8")
+    
+    # Also save metadata/config in the case folder
+    case_data = {
+        "case_id": script_id,
+        "goal": case_name,
+        "url": base_url,
+        "group_id": case.group_id,
+        "plan": {"steps": steps},
+        "credentials": {}, # Placeholder
+        "created_at": datetime.utcnow().isoformat()
+    }
+    (case_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
+    (base_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
     
     # Also save metadata/config in the case folder
     case_data = {
