@@ -477,13 +477,26 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
                 })
             except: continue
 
+    # 4. Official Script Content (if exists)
+    python_source = None
+    if task.case_id:
+        # Search for the script file
+        for group_dir in SCRIPTS_DIR.glob("group_*"):
+            for scope in ["shared", "private"]:
+                case_dir = group_dir / scope / task.case_id
+                f = case_dir / f"test_{task.case_id}.py"
+                if f.exists():
+                    python_source = f.read_text(encoding="utf-8")
+                    break
+            if python_source: break
+
     uiux_report = None
     uiux_path = task_dir / "ui_verification_report.json"
     if uiux_path.exists():
         try:
             uiux_report = json.loads(uiux_path.read_text(encoding="utf-8"))
         except: pass
-    
+
     timeline = []
     timeline_path = task_dir / "execution_timeline.json"
     if timeline_path.exists():
@@ -491,8 +504,13 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
             timeline = json.loads(timeline_path.read_text(encoding="utf-8"))
         except: pass
 
-    return {"history": history, "uiux": uiux_report, "timeline": timeline}
-
+    return {
+        "history": history, 
+        "uiux": uiux_report, 
+        "timeline": timeline,
+        "python_source": python_source,
+        "external_id": task.external_id
+    }
 from app.engine.compiler.lego_forge import LegoForge, ExtractionRequest
 
 @router.post("/compiler/extract")

@@ -15,6 +15,7 @@ let State = {
     role: localStorage.getItem('role'),
     token: localStorage.getItem('token'),
     tasks: [], searchQuery: '', statusFilter: 'all', currentPage: 1, pageSize: 10,
+    adminUsersPage: 1, adminGroupsPage: 1, adminToolsPage: 1, adminMobileAppsPage: 1,
     dashboardTimer: null,
     allKnowledge: [],
     kbQuery: '',
@@ -107,17 +108,50 @@ const UI = {
         </div>`;
         document.body.appendChild(overlay);
         overlay.querySelector('#prompt-cancel').onclick = () => overlay.remove();
-        overlay.querySelector('#prompt-confirm').onclick = () => {
+        overlay.querySelector('#prompt-confirm').onclick = async () => {
             const values = {};
+            let hasError = false;
             fields.forEach(f => {
                 const el = document.getElementById(`prompt-${f.id}`);
+                if (!el) { console.error(`Field element prompt-${f.id} not found`); hasError = true; return; }
                 if (f.type === 'file') values[f.id] = el.files;
                 else if (f.type === 'checkbox') values[f.id] = el.checked;
                 else values[f.id] = el.value;
             });
-            onConfirm(values);
-            overlay.remove();
+            if (hasError) { UI.toast('Internal Error: Form corrupted', 'error'); return; }
+            
+            try {
+                const confirmBtn = overlay.querySelector('#prompt-confirm');
+                confirmBtn.disabled = true;
+                confirmBtn.innerText = 'Processing...';
+                await onConfirm(values);
+                overlay.remove();
+            } catch (e) {
+                console.error('Prompt confirmation failed:', e);
+                UI.toast(e.message || 'Action failed', 'error');
+                const confirmBtn = overlay.querySelector('#prompt-confirm');
+                confirmBtn.disabled = false;
+                confirmBtn.innerText = 'Submit';
+            }
         };
+    },
+    renderPagination(targetId, page, totalPages, onPageChange) {
+        const container = document.getElementById(targetId);
+        if (!container) return;
+        if (totalPages <= 1) { container.innerHTML = ''; return; }
+        container.innerHTML = `
+            <div class="pagination-controls" style="display:flex; align-items:center; gap:12px; justify-content: flex-end; padding: 10px;">
+                <button class="btn btn-outline btn-sm" id="${targetId}-prev" ${page <= 1 ? 'disabled' : ''}>
+                    <i data-lucide="chevron-left"></i>
+                </button>
+                <span style="font-size:12px; font-weight:700">${page} / ${totalPages}</span>
+                <button class="btn btn-outline btn-sm" id="${targetId}-next" ${page >= totalPages ? 'disabled' : ''}>
+                    <i data-lucide="chevron-right"></i>
+                </button>
+            </div>`;
+        container.querySelector(`#${targetId}-prev`).onclick = () => onPageChange(page - 1);
+        container.querySelector(`#${targetId}-next`).onclick = () => onPageChange(page + 1);
+        lucide.createIcons({ props: { query: `#${targetId}` } });
     },
     modal(content) {
         const overlay = document.createElement('div');
@@ -420,21 +454,15 @@ const UI = {
                     </div>
                     <div class="form-group-row">
                         <label>Platform</label>
-                        <select id="platformSelect" onchange="MissionLogic.onPlatformChange()">
-                            <option value="web">Web (Desktop)</option>
-                            <option value="android_emulator">Android Emulator (Cloud)</option>
-                            <option value="android_real">Android Real Device (DeviceHub)</option>
-                            <option value="ios_real">iOS Real Device (DeviceHub)</option>
-                        </select>
-                    </div>
-                    <div id="mobile-config-section" style="display:none; margin-top:16px; padding:16px; border:1px solid var(--border); border-radius:var(--radius-md); background:rgba(255,255,255,0.05)">
-                        <div class="form-group-row">
-                            <label>Target Device</label>
-                            <select id="deviceSelect"></select>
-                        </div>
-                        <div class="form-group-row">
-                            <label>App Package / Activity</label>
-                            <input type="text" id="appInput" placeholder="com.fortinet.ftm / .MainActivity">
+                        <div class="platform-toggle">
+                            <label class="toggle-option">
+                                <input type="radio" name="platformType" value="web" checked onchange="MissionLogic.onPlatformTypeChange()">
+                                <span>Web (Desktop)</span>
+                            </label>
+                            <label class="toggle-option">
+                                <input type="radio" name="platformType" value="mobile" onchange="MissionLogic.onPlatformTypeChange()">
+                                <span>Mobile (Device/Cloud)</span>
+                            </label>
                         </div>
                     </div>`}
                     <div class="form-group-row">
@@ -655,11 +683,13 @@ const UI = {
                                 <div style="display:flex; gap:16px; height:100%">
                                     <button class="tab-link ${State.reviewSubTab==='timeline'?'active':''}" onclick="MissionLogic.setReviewTab('timeline')" style="border:none; background:none; font-size:11px; font-weight:800; padding:0; height:100%; border-bottom:2px solid ${State.reviewSubTab==='timeline'?'var(--primary)':'transparent'}">TIMELINE</button>
                                     <button class="tab-link ${State.reviewSubTab==='uiux'?'active':''}" onclick="MissionLogic.setReviewTab('uiux')" style="border:none; background:none; font-size:11px; font-weight:800; padding:0; height:100%; border-bottom:2px solid ${State.reviewSubTab==='uiux'?'var(--primary)':'transparent'}">UI/UX ANALYSIS</button>
+                                    ${State.pythonSource ? `<button class="tab-link ${State.reviewSubTab==='source'?'active':''}" onclick="MissionLogic.setReviewTab('source')" style="border:none; background:none; font-size:11px; font-weight:800; padding:0; height:100%; border-bottom:2px solid ${State.reviewSubTab==='source'?'var(--primary)':'transparent'}">VIEW SOURCE</button>` : ''}
                                 </div>
                                 ${State.reviewSubTab==='timeline' ? `<button class="btn btn-blue btn-xs" onclick="MissionLogic.extractToLego()"><i data-lucide="code"></i> Extract Lego</button>` : ''}
                             </div>
                             <div class="log-scroll review-timeline" style="padding:0; flex:1; overflow-y:auto;">
-                                ${State.reviewSubTab === 'timeline' ? timelineHtml || '<p style="text-align:center; padding:40px; color:var(--text-muted)">No timeline recorded.</p>' : uiuxHtml}
+                                ${State.reviewSubTab === 'timeline' ? (timelineHtml || '<p style="text-align:center; padding:40px; color:var(--text-muted)">No timeline recorded.</p>') : 
+                                  (State.reviewSubTab === 'source' ? `<pre style="background:#0d1117; color:#c9d1d9; padding:16px; font-family:var(--font-mono); font-size:11px; white-space:pre-wrap; margin:0; height:100%; box-sizing:border-box">${State.pythonSource}</pre>` : uiuxHtml)}
                             </div>
                         </div>
                         <div class="execution-viewer">
@@ -746,47 +776,180 @@ const UI = {
 };
 
 const MissionLogic = {
-    trackConfigChanges() {
-        State.hasUnsavedChanges = true;
-    },
-    async onPlatformChange() {
-        const platform = document.getElementById('platformSelect').value;
-        const mobileSection = document.getElementById('mobile-config-section');
-        if (platform === 'web') {
-            mobileSection.style.display = 'none';
-        } else {
-            mobileSection.style.display = 'block';
-            await this.loadMobileDevices(platform);
+    async onPlatformTypeChange() {
+        const type = document.querySelector('input[name="platformType"]:checked').value;
+        const urlInput = document.getElementById('urlInput');
+        
+        if (type === 'web') {
+            State.pendingMobileConfig = null;
+            if (urlInput) {
+                urlInput.disabled = false;
+                urlInput.placeholder = "http://...";
+            }
+            return;
         }
+        
+        // Mobile selected
+        if (urlInput) {
+            urlInput.disabled = true;
+            urlInput.value = "";
+            urlInput.placeholder = "App Package (defined in popup)";
+        }
+        
+        UI.toast('Fetching available mobile devices...', 'info', 'fetch_devices');
+        await this.loadMobileDevices();
+        this.showMobileConfigPopup();
     },
-    async loadMobileDevices(platform) {
-        const sel = document.getElementById('deviceSelect');
-        sel.innerHTML = '<option>Loading devices...</option>';
+    async loadMobileDevices() {
         try {
             const devices = await (await Auth.fetch('/mobile/available-devices')).json();
             State.availableDevices = devices;
-            // Filter by platform type
-            const type = platform.startsWith('android') ? 'android' : 'ios';
-            const filtered = devices.filter(d => d.platform === type);
-            
-            sel.innerHTML = filtered.map(d => `<option value="${d.id}">${d.name} (${d.version}) - ${d.provider}</option>`).join('');
-            if (!filtered.length) sel.innerHTML = '<option value="">No devices available</option>';
+            UI.toast(`Found ${devices.length} mobile devices`, 'success', 'fetch_devices');
         } catch (e) {
-            sel.innerHTML = '<option value="">Error loading devices</option>';
+            UI.toast('Error loading mobile devices', 'error');
         }
     },
-    goBack() {
-        // Check for unsaved changes in Configuration (stage 1) or Strategy (stage 2)
-        if (State.hasUnsavedChanges && (State.stage === 1 || State.stage === 2)) {
-            UI.confirm(`You have unsaved changes. Navigate away and discard changes?`, async () => {
-                // Reload original task data and navigate to Mission Control (stage 0)
-                await MissionLogic.openTask(State.taskId, 0);
-            });
+    async showMobileConfigPopup() {
+        const res = await Auth.fetch('/mobile/apps');
+        const data = await res.json();
+        const apps = data.items || [];
+        const modalContent = `
+            <div id="mobile-config-modal" style="width:450px">
+                <h3 style="margin-top:0; border-bottom:1px solid var(--border); padding-bottom:12px">Mobile Mission Setup</h3>
+                
+                <div class="form-group" style="margin-bottom:20px">
+                    <label style="font-weight:700; color:var(--text-secondary); margin-bottom:10px; display:block">Resource Type</label>
+                    <div class="platform-toggle">
+                        <label class="toggle-option">
+                            <input type="radio" name="mobileProvider" value="emulator_cloud" checked onchange="MissionLogic.updateDeviceList()">
+                            <span>Cloud Emulator</span>
+                        </label>
+                        <label class="toggle-option">
+                            <input type="radio" name="mobileProvider" value="gads" onchange="MissionLogic.updateDeviceList()">
+                            <span>Real Device (GADS)</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="form-group" style="margin-bottom:16px">
+                    <label style="font-weight:700; color:var(--text-secondary)">Target Device</label>
+                    <select id="mobile-device-select" style="width:100%; padding:8px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); margin-top:4px" onchange="MissionLogic.updateAppList()">
+                        <option value="">-- Select Device --</option>
+                    </select>
+                </div>
+
+                <div class="form-group" style="margin-bottom:16px">
+                    <label style="font-weight:700; color:var(--text-secondary)">Target Application</label>
+                    <select id="mobile-app-select" style="width:100%; padding:8px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); margin-top:4px" onchange="MissionLogic.onAppSelectChange()">
+                        <option value="">-- Select Application --</option>
+                        <option value="custom">-- Other (Enter Custom ID) --</option>
+                    </select>
+                    <input type="text" id="mobile-app-package" placeholder="e.g. com.fortinet.ftm" style="width:100%; padding:8px; margin-top:8px; display:none">
+                </div>
+
+                <div class="form-group" style="margin-bottom:24px">
+                    <label style="font-weight:700; color:var(--text-secondary)">Install App (Optional APK/IPA)</label>
+                    <input type="file" id="mobile-app-file" style="width:100%; margin-top:4px">
+                </div>
+
+                <div class="flex-row" style="justify-content:flex-end; gap:12px">
+                    <button class="btn btn-outline" onclick="MissionLogic.cancelMobileConfig()">Cancel</button>
+                    <button class="btn btn-blue" onclick="MissionLogic.submitMobileConfig()">Save Configuration</button>
+                </div>
+            </div>
+        `;
+        UI.modal(modalContent);
+        State.predefinedApps = apps;
+        this.updateDeviceList();
+    },
+
+    updateDeviceList() {
+        const provider = document.querySelector('input[name="mobileProvider"]:checked').value;
+        const select = document.getElementById('mobile-device-select');
+        if (!select) return;
+
+        const filtered = (State.availableDevices || []).filter(d => d.provider === provider);
+        
+        let html = '<option value="">-- Select Device --</option>';
+        if (filtered.length === 0) {
+            html = '<option value="">No devices available for this type</option>';
         } else {
-            State.stage = 0;
-            MissionView.render();
+            html += filtered.map(d => `<option value="${d.id}">${d.name} (${d.version}) [${d.platform.toUpperCase()}]</option>`).join('');
+        }
+        select.innerHTML = html;
+        this.updateAppList();
+    },
+
+    updateAppList() {
+        const devSelect = document.getElementById('mobile-device-select');
+        const appSelect = document.getElementById('mobile-app-select');
+        if (!devSelect || !appSelect) return;
+
+        const device = State.availableDevices.find(d => d.id === devSelect.value);
+        if (!device) {
+            appSelect.innerHTML = '<option value="">-- Select Device First --</option>';
+            return;
+        }
+
+        const filteredApps = (State.predefinedApps || []).filter(a => a.platform === device.platform);
+        let html = '<option value="">-- Select Application --</option>';
+        html += filteredApps.map(a => `<option value="${a.package_id}">${a.name} (${a.package_id})</option>`).join('');
+        html += '<option value="custom">-- Other (Enter Custom ID) --</option>';
+        appSelect.innerHTML = html;
+        this.onAppSelectChange();
+    },
+
+    onAppSelectChange() {
+        const select = document.getElementById('mobile-app-select');
+        const input = document.getElementById('mobile-app-package');
+        if (!select || !input) return;
+
+        if (select.value === 'custom') {
+            input.style.display = 'block';
+            input.value = "";
+        } else {
+            input.style.display = 'none';
+            input.value = select.value;
         }
     },
+
+    submitMobileConfig() {
+        const deviceId = document.getElementById('mobile-device-select').value;
+        const appSelect = document.getElementById('mobile-app-select');
+        const customInput = document.getElementById('mobile-app-package');
+        const fileInput = document.getElementById('mobile-app-file');
+        const provider = document.querySelector('input[name="mobileProvider"]:checked').value;
+
+        if (!deviceId) {
+            UI.toast('Please select a target device', 'warning');
+            return;
+        }
+
+        const appPackage = appSelect.value === 'custom' ? customInput.value : appSelect.value;
+        if (!appPackage && !fileInput.files.length) {
+             UI.toast('Please select an app or upload a file', 'warning');
+             return;
+        }
+
+        const device = State.availableDevices.find(d => d.id === deviceId);
+        State.pendingMobileConfig = {
+            device_id: deviceId,
+            app: appPackage,
+            provider: provider,
+            platform: device.platform,
+            app_file: (fileInput && fileInput.files.length > 0) ? fileInput.files[0] : null,
+            capabilities: {
+                "platformName": device.platform === 'android' ? "Android" : "iOS",
+                "appium:udid": deviceId,
+                "appium:app": appPackage,
+                "appium:automationName": device.platform === 'android' ? "UiAutomator2" : "XCUITest"
+            }
+        };
+
+        UI.closeModal();
+        UI.toast('Mobile platform configured successfully', 'success');
+    },
+    goBack() { State.stage = 0; MissionView.render(); },
     setReviewTab(t) { State.reviewSubTab = t; MissionView.render(); },
     startReplanTimer() {
         if (State.replanTimer) clearInterval(State.replanTimer);
@@ -816,54 +979,75 @@ const MissionLogic = {
         const mode = document.querySelector('input[name="genMode"]:checked').value;
         const credVal = document.getElementById('credSelect').value;
         const configMapVal = document.getElementById('configMapSelect').value;
-        const platform = document.getElementById('platformSelect').value;
+        const platformType = document.querySelector('input[name="platformType"]:checked').value;
         
-        let platformConfig = null;
-        if (platform !== 'web') {
-            const deviceId = document.getElementById('deviceSelect').value;
-            const app = document.getElementById('appInput').value;
-            const device = (State.availableDevices || []).find(d => d.id === deviceId);
-            
-            platformConfig = JSON.stringify({
-                device_id: deviceId,
-                app: app,
-                capabilities: {
-                    "platformName": platform.startsWith('android') ? "Android" : "iOS",
-                    "appium:automationName": platform.startsWith('android') ? "UiAutomator2" : "XCUITest",
-                    "appium:udid": deviceId,
-                    "appium:app": app,
-                    "gads:clientSecret": "WfPTtPsxuMoj9z1ve3CTkp-dRRTUoOMleF3W3t3x_eo=" // Default from user
-                }
-            });
+        let platform = platformType;
+        if (platformType === 'mobile' && State.pendingMobileConfig) {
+            // Map the internal platform string based on provider/type
+            if (State.pendingMobileConfig.provider === 'emulator_cloud') {
+                platform = 'android_emulator';
+            } else {
+                platform = State.pendingMobileConfig.platform === 'android' ? 'android_real' : 'ios_real';
+            }
         }
 
-        const p = { 
-            url: document.getElementById('urlInput').value, 
+        const basicData = { 
+            url: platformType === 'web' ? document.getElementById('urlInput').value : "", 
             goal: document.getElementById('goalInput').value, 
             mission: document.getElementById('missionInput').value,
             group_id: parseInt(document.getElementById('groupSelect').value), 
             platform: platform,
-            platform_config: platformConfig,
             credential_id: credVal ? parseInt(credVal) : null,
             config_map_id: configMapVal ? parseInt(configMapVal) : null,
             is_public: document.getElementById('publicToggle').checked,
             enable_uiux: document.getElementById('uiuxToggle').checked,
             generation_mode: mode
         };
-        console.log('[createNewTask] Token present:', !!State.token);
-        console.log('[createNewTask] Token value:', State.token ? State.token.substring(0, 20) + '...' : 'MISSING');
-        console.log('[createNewTask] localStorage token:', localStorage.getItem('token') ? 'present' : 'missing');
-        console.log('[createNewTask] Payload:', p);
+
+        if (platformType === 'mobile') {
+            if (!State.pendingMobileConfig) {
+                UI.toast('Mobile platform not configured. Please select the platform again.', 'error');
+                return;
+            }
+            
+            const formData = new FormData();
+            Object.entries(basicData).forEach(([k,v]) => {
+                if (v !== null) formData.append(k, v);
+            });
+            
+            const mobileConfig = { ...State.pendingMobileConfig };
+            const appFile = mobileConfig.app_file;
+            delete mobileConfig.app_file;
+            
+            formData.append('platform_config', JSON.stringify(mobileConfig));
+            if (appFile) {
+                formData.append('app_file', appFile);
+            }
+
+            UI.toast('Initializing mobile mission...', 'info', 'init_mobile');
+            try {
+                const res = await (await Auth.fetch('/tasks', { method: 'POST', body: formData })).json();
+                State.taskId = res.task_id; State.stage = 0; MissionView.render();
+                State.pendingMobileConfig = null;
+                UI.toast('Mobile Task Dispatched', 'success');
+            } catch (e) {
+                UI.toast('Failed: ' + e.message, 'error');
+            }
+            return;
+        }
+        
         UI.toast('Initializing mission strategy...', 'info', 'init_mission');
         try {
-            const res = await (await Auth.fetch('/tasks', { method: 'POST', body: JSON.stringify(p) })).json();
+            const formData = new FormData();
+            Object.entries(basicData).forEach(([k,v]) => {
+                if (v !== null && v !== undefined) formData.append(k, v);
+            });
+            const res = await (await Auth.fetch('/tasks', { method: 'POST', body: formData })).json();
             State.taskId = res.task_id; State.plan = null; State.stage = 0; 
-            State.timeline = []; // Clear timeline
-            // Reset replan timer
+            State.timeline = [];
             State.replanCountdown = 300;
             if (State.replanTimer) clearInterval(State.replanTimer);
             State.replanTimer = null;
-            
             MissionView.render(); UI.toast('Task Dispatched to AI Planner', 'success');
         } catch (e) {
             console.error('Task creation error:', e);
@@ -898,6 +1082,29 @@ const MissionLogic = {
         State.stage = targetStage || 1;
         MissionView.render();
 
+        
+        // If it's an official case with an Allure report, redirect directly
+        if (t.report_url && t.status === 'completed') {
+            window.open(t.report_url, '_blank');
+            // We still proceed to load it in case they want to see the local state
+        }
+        
+        State.taskId = t.id; 
+        
+        // Normalize plan: ensure it has a .steps property if it's just a list
+        let plan = t.plan;
+        if (Array.isArray(plan)) {
+            plan = { steps: plan };
+        } else if (plan && !plan.steps) {
+            // If it's an object but missing steps, handle gracefully
+            plan = { steps: [] };
+        }
+        State.plan = plan;
+
+        State.taskStatus = t.status;
+        State.taskUrl = t.url; State.taskGoal = t.goal;
+        State.stage = t.status === 'planning' ? 2 : (t.status === 'running' ? 3 : (t.status === 'completed' ? 4 : 2));
+        
         // Load report history for any task that has started
         if (['running', 'completed', 'failed'].includes(t.status)) {
             const report = await (await Auth.fetch(`/tasks/${tid}/report`)).json();
@@ -905,11 +1112,13 @@ const MissionLogic = {
             State.timeline = report.timeline || [];
             State.uiux = report.uiux || null;
             State.failureReason = t.failure_reason || null;
+            State.pythonSource = report.python_source || null;
         } else {
             State.history = [];
             State.timeline = [];
             State.uiux = null;
             State.failureReason = null;
+            State.pythonSource = null;
         }
 
         MissionView.render();
@@ -1590,6 +1799,7 @@ document.querySelectorAll('.side-btn').forEach(btn => {
         else if (t === 'tab-admin-users') AdminPanel.load('users');
         else if (t === 'tab-admin-groups') AdminPanel.load('groups');
         else if (t === 'tab-runners') { Runners.load(); }
+        else if (t === 'tab-history') { HistoryTab.load(); }
         else if (t === 'tab-admin-tools') ToolManagement.load();
     };
 });
@@ -1792,13 +2002,11 @@ const CaseArchive = {
                     <button class="btn btn-outline btn-sm" onclick="CaseArchive.nextPage()"><i data-lucide="chevron-right"></i></button>
                 `;
             }
-
             const tableBody = container.querySelector('#case-table-body');
             if (tableBody) {
                 tableBody.innerHTML = tableRows;
             }
         }
-
         this.loadFilterOptions();
         lucide.createIcons({ props: { query: '#library-main-content' } });
     },
@@ -2172,28 +2380,32 @@ const CaseArchive = {
 
     async viewReports(id) {
         const runs = await (await Auth.fetch(`/cases/${id}/runs`)).json();
+        
+        // Enhance runs with report existence check (optional, but let's at least fix the function call)
         const content = `
             <div style="width:700px">
                 <h3 style="margin-bottom:20px">Execution Reports</h3>
                 <table class="library-table" style="font-size:13px">
                     <thead><tr><th>Task ID</th><th>Time</th><th>Status</th><th>Report</th></tr></thead>
                     <tbody>
-                        ${runs.map(r => `
+                        ${runs.length ? runs.map(r => `
                             <tr>
                                 <td style="font-family:var(--font-mono)">${r.task_id}</td>
                                 <td>${new Date(r.created_at).toLocaleString()}</td>
                                 <td><span class="badge ${r.status==='completed'?'badge-green':(r.status==='failed'?'badge-red':'badge-orange')}">${r.status}</span></td>
                                 <td>
                                     <div style="display:flex; gap:8px">
-                                        <button class="btn btn-outline btn-xs" onclick="UI.closeModal(); MissionLogic.reviewTask('${r.task_id}')">Open</button>
-                                        <a href="/reports/${r.task_id}/ui_verification_report.md" target="_blank" class="btn btn-outline btn-xs">Download</a>
+                                        ${r.report_url ? `<button class="btn btn-blue btn-xs" onclick="window.open('${r.report_url}', '_blank')"><i data-lucide="bar-chart-3" style="width:12px; height:12px; margin-right:4px"></i> Allure Report</button>` : ''}
+                                        <button class="btn btn-outline btn-xs" onclick="UI.closeModal(); document.querySelector('.side-btn[data-tab=\\'tab-task\\']').click(); MissionLogic.openTask('${r.task_id}')">Details</button>
+                                        <a href="/reports/${r.task_id}/ui_verification_report.md" target="_blank" class="btn btn-outline btn-xs" onerror="this.style.display='none'">Review Doc</a>
                                     </div>
                                 </td>
-                            </tr>`).join('')}
+                            </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:30px; color:var(--text-muted)">No reports found for this test case.</td></tr>'}
                     </tbody>
                 </table>
             </div>`;
         UI.modal(content);
+        lucide.createIcons({ props: { query: '.library-table' } });
     },
 
     renderComposedCanvas() {
@@ -2794,6 +3006,7 @@ const AdminPanel = {
         let containerId = 'tab-admin-users';
         if (subview === 'groups') containerId = 'tab-admin-groups';
         if (subview === 'logs') containerId = 'tab-admin-logs';
+        if (subview === 'mobile-apps') containerId = 'tab-admin-mobile-apps';
         
         const c = document.getElementById(containerId);
         if (!c) return;
@@ -2803,7 +3016,8 @@ const AdminPanel = {
         const views = {
             users: { title: 'User Management', icon: 'users' },
             groups: { title: 'Group Management', icon: 'layers' },
-            logs: { title: 'Log Center (ELK Style)', icon: 'terminal' }
+            logs: { title: 'Log Center (ELK Style)', icon: 'terminal' },
+            'mobile-apps': { title: 'Mobile Applications', icon: 'smartphone' }
         };
         const currentView = views[subview];
         
@@ -2813,6 +3027,8 @@ const AdminPanel = {
         
         if (subview === 'groups') {
             headerHtml += `<button class="btn btn-blue" style="margin-left:auto" onclick="window.AdminPanel.createGroup()"><i data-lucide="plus"></i> Create Group</button>`;
+        } else if (subview === 'mobile-apps') {
+            headerHtml += `<button class="btn btn-blue" style="margin-left:auto" onclick="window.AdminPanel.editMobileApp()"><i data-lucide="plus"></i> Register App</button>`;
         } else if (subview === 'logs') {
             headerHtml += `
                 <div class="header-actions" style="margin-left:auto; display:flex; gap:12px">
@@ -2833,11 +3049,54 @@ const AdminPanel = {
         try {
             if (subview === 'users') await this.renderUsers(); 
             else if (subview === 'groups') await this.renderGroups();
+            else if (subview === 'mobile-apps') await this.renderMobileApps();
             else await this.renderLogs();
         } catch (e) {
             c.innerHTML += `<div style="padding:20px; color:var(--danger)">Failed to load data: ${e.message}</div>`;
         }
         lucide.createIcons({ props: { query: containerId } });
+    },
+
+    async renderMobileApps() {
+        const container = document.getElementById('admin-mobile-apps-content');
+        if (!container) return;
+        container.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>App Name</th><th>Platform</th><th>Package / Bundle ID</th><th style="width:120px">Actions</th></tr></thead><tbody id="admin-mobile-app-table-body"></tbody></table><div id="admin-mobile-apps-pagination"></div></div>`;
+        const res = await Auth.fetch(`/mobile/apps?page=${State.adminMobileAppsPage}&page_size=${State.pageSize}`);
+        const data = await res.json();
+        const apps = data.items;
+        document.getElementById('admin-mobile-app-table-body').innerHTML = apps.map(a => `<tr><td><strong>${a.name}</strong></td><td><span class="badge ${a.platform==='android'?'badge-green':'badge-blue'}">${a.platform.toUpperCase()}</span></td><td><code style="font-size:12px">${a.package_id}</code></td><td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" onclick='window.AdminPanel.editMobileApp(${JSON.stringify(a).replace(/'/g, "&apos;")})'><i data-lucide="edit"></i></button><button class="btn btn-outline btn-icon-only btn-red-outline" onclick="window.AdminPanel.deleteMobileApp(${a.id}, '${a.name}')"><i data-lucide="trash-2"></i></button></div></td></tr>`).join('');
+        lucide.createIcons({ props: { query: '#admin-mobile-app-table-body' } });
+        UI.renderPagination('admin-mobile-apps-pagination', State.adminMobileAppsPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminMobileAppsPage = p; this.renderMobileApps(); });
+    },
+
+    async editMobileApp(app = null) {
+        UI.prompt(app ? 'Edit Application' : 'Register New App', [
+            { id: 'name', label: 'Display Name', type: 'text', placeholder: 'e.g. FortiToken Mobile', value: app ? app.name : '' },
+            { id: 'platform', label: 'Platform', type: 'select', options: [{value:'android', label:'Android'}, {value:'ios', label:'iOS'}], value: app ? app.platform : 'android' },
+            { id: 'package_id', label: 'Package / Bundle ID', type: 'text', placeholder: 'e.g. com.fortinet.ftm', value: app ? app.package_id : '' }
+        ], async (vals) => {
+            if (!vals.name || !vals.package_id) { UI.toast('Name and Package ID required', 'warning'); return; }
+            const payload = { ...vals };
+            if (app) payload.id = app.id;
+            const res = await Auth.fetch('/mobile/apps', { method: 'POST', body: JSON.stringify(payload) });
+            if (res.ok) { UI.toast('Saved successfully', 'success'); this.renderMobileApps(); }
+        });
+        
+        // Populate values if editing
+        if (app) {
+            setTimeout(() => {
+                document.getElementById('prompt-name').value = app.name;
+                document.getElementById('prompt-platform').value = app.platform;
+                document.getElementById('prompt-package_id').value = app.package_id;
+            }, 100);
+        }
+    },
+
+    async deleteMobileApp(id, name) {
+        UI.confirm(`Delete application "${name}"?`, async () => {
+            const res = await Auth.fetch(`/mobile/apps/${id}`, { method: 'DELETE' });
+            if (res.ok) { UI.toast('Deleted', 'success'); this.renderMobileApps(); }
+        });
     },
 
     async renderLogs() {
@@ -2897,10 +3156,19 @@ const AdminPanel = {
     async renderUsers() {
         const container = document.getElementById('admin-users-content');
         if (!container) return;
-        container.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>Username</th><th>Role</th><th>Groups</th><th style="width:180px">Actions</th></tr></thead><tbody id="admin-user-table-body"></tbody></table></div>`;
-        let users = await (await Auth.fetch('/admin/users')).json();
-        document.getElementById('admin-user-table-body').innerHTML = users.map(u => `<tr><td><strong>${u.username}</strong></td><td><span class="badge ${u.role==='admin'?'badge-green':'badge-blue'}">${u.role}</span></td><td><div id="user-groups-${u.id}" style="display:flex; flex-wrap:wrap; gap:4px">${u.groups.map(g => `<span class="badge" style="background:#f1f5f9; color:#475569; padding:2px 8px">${g.name} ${u.username === State.user || State.role==='admin' ? `<span onclick="window.AdminPanel.removeUserFromGroup(${u.id}, ${g.id}, '${u.username}')" style="cursor:pointer; margin-left:4px; font-weight:800">&times;</span>` : ''}</span>`).join('')}</div></td><td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Role" onclick="window.AdminPanel.changeUserRole(${u.id}, '${u.username}', '${u.role}')"><i data-lucide="shield"></i></button><button class="btn btn-outline btn-icon-only" title="Password" onclick="window.AdminPanel.changeUserPassword(${u.id}, '${u.username}')"><i data-lucide="key"></i></button><button class="btn btn-outline btn-icon-only" title="Add Group" onclick="window.AdminPanel.manageUserGroups(${u.id}, '${u.username}')"><i data-lucide="plus-circle"></i></button></div></td></tr>`).join('');
+        container.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>Username</th><th>Role</th><th>Groups</th><th style="width:200px">Actions</th></tr></thead><tbody id="admin-user-table-body"></tbody></table><div id="admin-users-pagination"></div></div>`;
+        const res = await Auth.fetch(`/admin/users?page=${State.adminUsersPage}&page_size=${State.pageSize}`);
+        const data = await res.json();
+        const users = data.items;
+        document.getElementById('admin-user-table-body').innerHTML = users.map(u => `<tr><td><strong>${u.username}</strong></td><td><span class="badge ${u.role==='admin'?'badge-green':'badge-blue'}">${u.role}</span></td><td><div id="user-groups-${u.id}" style="display:flex; flex-wrap:wrap; gap:4px">${u.groups.map(g => `<span class="badge" style="background:#f1f5f9; color:#475569; padding:2px 8px">${g.name} ${u.username === State.user || State.role==='admin' ? `<span onclick="window.AdminPanel.removeUserFromGroup(${u.id}, ${g.id}, '${u.username}')" style="cursor:pointer; margin-left:4px; font-weight:800">&times;</span>` : ''}</span>`).join('')}</div></td><td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Role" onclick="window.AdminPanel.changeUserRole(${u.id}, '${u.username}', '${u.role}')"><i data-lucide="shield"></i></button><button class="btn btn-outline btn-icon-only" title="Password" onclick="window.AdminPanel.changeUserPassword(${u.id}, '${u.username}')"><i data-lucide="key"></i></button><button class="btn btn-outline btn-icon-only" title="Add Group" onclick="window.AdminPanel.manageUserGroups(${u.id}, '${u.username}')"><i data-lucide="plus-circle"></i></button>${u.username !== State.user && u.role !== 'admin' ? `<button class="btn btn-red-outline btn-icon-only" title="Delete User" onclick="window.AdminPanel.deleteUser(${u.id}, '${u.username}')"><i data-lucide="user-minus"></i></button>` : ''}</div></td></tr>`).join('');
         lucide.createIcons({ props: { query: '#admin-user-table-body' } });
+        UI.renderPagination('admin-users-pagination', State.adminUsersPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminUsersPage = p; this.renderUsers(); });
+    },
+    async deleteUser(uid, uname) {
+        UI.confirm(`Are you sure you want to delete user "${uname}"? This action cannot be undone.`, async () => {
+            const res = await Auth.fetch(`/admin/users/${uid}`, { method: 'DELETE' });
+            if (res.ok) { UI.toast('User deleted', 'success'); this.renderUsers(); } else { const d = await res.json(); UI.toast(d.detail || 'Failed to delete user', 'error'); }
+        });
     },
     async changeUserRole(uid, uname, currentRole) {
         if (uname === State.user) { UI.toast("Cannot change your own role", "warning"); return; }
@@ -2911,13 +3179,35 @@ const AdminPanel = {
         });
     },
     async changeUserPassword(uid, uname) {
-        const isMe = uname === State.user, fields = isMe ? [{ id: 'old', label: 'Current Password', type: 'password', placeholder: 'Old' }, { id: 'new', label: 'New Password', type: 'password', placeholder: 'New' }, { id: 'confirm', label: 'Confirm New', type: 'password', placeholder: 'Confirm' }] : [{ id: 'new', label: 'New Password', type: 'password', placeholder: 'New' }, { id: 'confirm', label: 'Confirm New', type: 'password', placeholder: 'Confirm' }];
+        const isMe = String(uname) === String(State.user);
+        const fields = isMe ? [
+            { id: 'old_p', label: 'Current Password', type: 'password', placeholder: 'Old Password' },
+            { id: 'new_p', label: 'New Password', type: 'password', placeholder: 'New Password' },
+            { id: 'confirm_p', label: 'Confirm New', type: 'password', placeholder: 'Confirm' }
+        ] : [
+            { id: 'new_p', label: 'New Password', type: 'password', placeholder: 'New Password' },
+            { id: 'confirm_p', label: 'Confirm New', type: 'password', placeholder: 'Confirm' }
+        ];
+
         UI.prompt(`Update Password: ${uname}`, fields, async (vals) => {
-            if (!vals.new || !vals.confirm) { UI.toast('All fields required', 'error'); return; }
-            if (vals.new !== vals.confirm) { UI.toast('Passwords do not match', 'error'); return; }
-            const url = isMe ? '/user/change-password' : `/admin/users/${uid}/reset-password`, body = isMe ? { old_p: vals.old, new_p: vals.new } : { new_p: vals.new };
-            const res = await Auth.fetch(url, { method: 'POST', body: JSON.stringify(body) });
-            if (res.ok) UI.toast('Password updated', 'success'); else { const d = await res.json(); UI.toast(d.detail || 'Failed', 'error'); }
+            if (!vals.new_p || !vals.confirm_p) { throw new Error('New password and confirmation are required'); }
+            if (vals.new_p !== vals.confirm_p) { throw new Error('Passwords do not match'); }
+            if (isMe && !vals.old_p) { throw new Error('Current password is required to change your own password'); }
+
+            const url = isMe ? '/user/change-password' : `/admin/users/${uid}/reset-password`;
+            const payload = isMe ? { old_p: vals.old_p, new_p: vals.new_p } : { new_p: vals.new_p };
+            
+            const res = await Auth.fetch(url, { 
+                method: 'POST', 
+                body: JSON.stringify(payload) 
+            });
+            
+            if (res.ok) {
+                UI.toast('Password updated successfully', 'success');
+            } else {
+                const errorData = await res.json().catch(() => ({}));
+                throw new Error(errorData.detail || 'Failed to update password');
+            }
         });
     },
     async manageUserGroups(uid, uname) {
@@ -2949,20 +3239,24 @@ const AdminPanel = {
                     </thead>
                     <tbody id="admin-group-table-body"></tbody>
                 </table>
+                <div id="admin-groups-pagination"></div>
             </div>`;
-        const groups = await (await Auth.fetch('/admin/groups/detail')).json();
+        const res = await Auth.fetch(`/admin/groups/detail?page=${State.adminGroupsPage}&page_size=${State.pageSize}`);
+        const data = await res.json();
+        const groups = data.items;
         document.getElementById('admin-group-table-body').innerHTML = groups.map(g => `
             <tr>
                 <td><strong>${g.name}</strong></td>
                 <td><span class="badge badge-blue">${g.users.length} Users</span></td>
                 <td>
                     ${g.name !== 'Global' ? `
-                        <button class="btn btn-red-outline btn-icon-only" title="Delete Group" onclick="window.window.AdminPanel.deleteGroup(${g.id}, '${g.name}')">
+                        <button class="btn btn-red-outline btn-icon-only" title="Delete Group" onclick="window.AdminPanel.deleteGroup(${g.id}, '${g.name}')">
                             <i data-lucide="trash-2"></i>
                         </button>` : ''}
                 </td>
             </tr>`).join('');
         lucide.createIcons({ props: { query: '#admin-group-table-body' } });
+        UI.renderPagination('admin-groups-pagination', State.adminGroupsPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminGroupsPage = p; this.renderGroups(); });
     },
     async createGroup() {
         UI.prompt('Create New Group', [{ id: 'name', label: 'Group Name', type: 'text', placeholder: 'Enter name...' }], async (vals) => {
@@ -3014,6 +3308,7 @@ const ToolManagement = {
                             <tr><td colspan="3" style="text-align:center; padding:40px"><div class="spinner" style="margin:0 auto"></div></td></tr>
                         </tbody>
                     </table>
+                    <div id="admin-tools-pagination"></div>
                 </div>
             </div>`;
         await this.render();
@@ -3022,13 +3317,16 @@ const ToolManagement = {
     async render() {
         const tbody = document.getElementById('admin-tools-table-body');
         try {
-            const tools = await (await Auth.fetch('/admin/tools')).json();
+            const res = await Auth.fetch(`/admin/tools?page=${State.adminToolsPage}&page_size=${State.pageSize}`);
+            const data = await res.json();
+            const tools = data.items;
             tbody.innerHTML = tools.map(t => `
                 <tr>
                     <td><strong>${t.name}</strong></td>
                     <td><span style="font-size:13px; color:var(--text-secondary)">${t.description}</span></td>
                     <td><span class="badge ${t.status==='active'?'badge-green':'badge-orange'}">${t.status.toUpperCase()}</span></td>
                 </tr>`).join('');
+            UI.renderPagination('admin-tools-pagination', State.adminToolsPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminToolsPage = p; this.render(); });
         } catch (e) {
             tbody.innerHTML = `<tr><td colspan="3" style="text-align:center; padding:20px; color:var(--danger)">Failed to load tools: ${e.message}</td></tr>`;
         }
