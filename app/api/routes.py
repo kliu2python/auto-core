@@ -24,7 +24,7 @@ from app.engine.docker_executor import DockerManager
 from app.engine.soar.registry import registry
 from app.core.config import SCRIPTS_DIR, KNOWLEDGE_DIR, REPORTS_DIR, SECRET_KEY, ALGORITHM, redis_client
 from app.core.auth import verify_password, get_password_hash, create_access_token, get_user
-from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun, MetaTestCase, ComposedTestCase, ConfigMap, TestCaseHistory
+from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun, MetaTestCase, ComposedTestCase, ConfigMap, TestCaseHistory, TestCaseRun
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token", auto_error=False)
@@ -293,13 +293,9 @@ async def list_projects(db: Session = Depends(get_db), current_user: User = Depe
     return [{"id": g.id, "name": g.name} for g in groups]
 
 @router.get("/tasks")
-async def list_tasks(only_cases: bool = False, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    query = db.query(Task)
-    if only_cases:
-        query = query.filter(Task.case_id != None)
-    else:
-        # Hide official runner cases from the general Mission Control list
-        query = query.filter(Task.case_id == None)
+async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Strictly return AI Mission tasks (missions do not have a case_id in the new world)
+    query = db.query(Task).filter(Task.case_id == None)
 
     if current_user.role == "admin":
         tasks = query.all()
@@ -316,8 +312,6 @@ async def list_tasks(only_cases: bool = False, db: Session = Depends(get_db), cu
         "id": t.id,
         "mission": t.mission,
         "goal": t.goal,
-        "case_id": t.case_id,
-        "case_name": t.case.name if t.case else None,
         "status": t.status,
         "creator": t.creator.username if t.creator else "System",
         "group": t.group.name if t.group else "Global",
@@ -395,9 +389,44 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task: raise HTTPException(status_code=404)
     
+    # 4. Official Script Content (Resolve early so it's always available)
+    python_source = None
+    if task.case_id:
+        # Search for the script file
+        for group_dir in SCRIPTS_DIR.glob("group_*"):
+            for scope in ["shared", "private"]:
+                case_dir = group_dir / scope / task.case_id
+                f = case_dir / f"test_{task.case_id}.py"
+                if f.exists():
+                    python_source = f.read_text(encoding="utf-8")
+                    break
+            if python_source: break
+    
+    # Fallback: Generate code on-the-fly for dynamic missions (Lego-based)
+    if not python_source and task.plan:
+        try:
+            plan_data = json.loads(task.plan)
+            steps = []
+            if isinstance(plan_data, list):
+                steps = plan_data
+            elif isinstance(plan_data, dict):
+                steps = plan_data.get("steps", [])
+                
+            if steps:
+                python_source = generate_script_from_steps(f"Preview: {task.goal}", task.url, task.id, steps, db)
+        except:
+            pass
+
     task_dir = REPORTS_DIR / task_id
     if not task_dir.exists():
-        return {"history": []}
+        return {
+            "history": [],
+            "uiux": None,
+            "timeline": [],
+            "python_source": python_source,
+            "external_id": task.external_id,
+            "status": task.status
+        }
     
     history = []
     # 1. Primary: Reconstruct from execution_timeline.json + live screenshots
@@ -416,12 +445,20 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
                     params = entry.get("params", {})
                     thought = entry.get("thought", "N/A")
                     
-                    target = params.get("locator") or params.get("url") or params.get("direction") or "N/A"
-                    action_display = f"{action} -> {target}"
+                    if action == "lego":
+                        lego_name = params.get("action", "unknown_lego")
+                        lego_params = params.get("params", {})
+                        param_str = ", ".join([f"{k}: {v}" for k, v in lego_params.items()])
+                        action_display = f"{lego_name}"
+                        desc_display = param_str if param_str else f"Step {i+1}"
+                    else:
+                        target = params.get("locator") or params.get("url") or params.get("direction") or "N/A"
+                        action_display = f"{action} -> {target}"
+                        desc_display = f"Step {i+1}"
                     
                     history.append({
                         "action": action_display,
-                        "desc": f"Step {i+1}",
+                        "desc": desc_display,
                         "thought": thought,
                         "screenshot": b64_data,
                         "has_crop": False,
@@ -477,19 +514,6 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
                 })
             except: continue
 
-    # 4. Official Script Content (if exists)
-    python_source = None
-    if task.case_id:
-        # Search for the script file
-        for group_dir in SCRIPTS_DIR.glob("group_*"):
-            for scope in ["shared", "private"]:
-                case_dir = group_dir / scope / task.case_id
-                f = case_dir / f"test_{task.case_id}.py"
-                if f.exists():
-                    python_source = f.read_text(encoding="utf-8")
-                    break
-            if python_source: break
-
     uiux_report = None
     uiux_path = task_dir / "ui_verification_report.json"
     if uiux_path.exists():
@@ -509,7 +533,8 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
         "uiux": uiux_report, 
         "timeline": timeline,
         "python_source": python_source,
-        "external_id": task.external_id
+        "external_id": task.external_id,
+        "status": task.status
     }
 from app.engine.compiler.lego_forge import LegoForge, ExtractionRequest
 
@@ -618,10 +643,59 @@ async def get_case_history(case_id: str, db: Session = Depends(get_db)):
     history = db.query(TestCaseHistory).filter(TestCaseHistory.case_id == case_id).order_by(TestCaseHistory.created_at.desc()).all()
     return [{"user": h.user.username, "summary": h.change_summary, "at": h.created_at.isoformat()} for h in history]
 
+@router.get("/cases/{case_id}/source")
+async def get_case_source(case_id: str, db: Session = Depends(get_db)):
+    case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
+    if not case: raise HTTPException(status_code=404)
+    
+    source = None
+    for group_dir in SCRIPTS_DIR.glob("group_*"):
+        for scope in ["shared", "private"]:
+            case_dir = group_dir / scope / case_id
+            f = case_dir / f"test_{case_id}.py"
+            if f.exists():
+                source = f.read_text(encoding="utf-8")
+                break
+            # Fallback to direct file
+            f = group_dir / scope / f"{case_id}.py"
+            if f.exists():
+                source = f.read_text(encoding="utf-8")
+                break
+        if source: break
+    
+    # If file doesn't exist, generate it on-the-fly
+    if not source:
+        try:
+            steps = json.loads(case.steps_json)
+            if not isinstance(steps, list) and isinstance(steps, dict):
+                steps = steps.get("steps", [])
+            source = generate_script_from_steps(case.name, case.url, case_id, steps, db)
+        except:
+            source = "# Failed to generate source preview"
+        
+    return {"source": source}
+
+@router.post("/compiler/preview")
+async def preview_script(req: dict = Body(...), db: Session = Depends(get_db)):
+    name = req.get("name", "Preview")
+    url = req.get("url", "http://10.160.13.190")
+    steps = req.get("steps", [])
+    
+    source = generate_script_from_steps(name, url, "preview", steps, db)
+    return {"source": source}
+
 @router.get("/cases/{case_id}/runs")
 async def get_case_runs(case_id: str, db: Session = Depends(get_db)):
-    tasks = db.query(Task).filter(Task.case_id == case_id).order_by(Task.created_at.desc()).limit(20).all()
-    return [{"task_id": t.id, "status": t.status, "created_at": t.created_at.isoformat(), "report_url": t.report_url} for t in tasks]
+    runs = db.query(TestCaseRun).filter(TestCaseRun.case_id == case_id).order_by(TestCaseRun.created_at.desc()).limit(20).all()
+    return [{
+        "run_id": r.id,
+        "status": r.status,
+        "created_at": r.created_at.isoformat(),
+        "started_at": r.started_at.isoformat() if r.started_at else None,
+        "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+        "report_url": r.report_url,
+        "failure_reason": r.failure_reason
+    } for r in runs]
 
 class GenerateRequest(BaseModel):
     prompt: str
@@ -750,15 +824,33 @@ async def save_task_as_case(task_id: str, data: dict = Body(...), db: Session = 
         "created_at": datetime.utcnow().isoformat()
     }
     
-    # Save JSON metadata in the main scripts folder
-    (base_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
+    # Save JSON metadata in the main scripts folder and case folder
+    json_content = json.dumps(case_data, indent=2)
+    (base_dir / f"{script_id}.json").write_text(json_content, encoding="utf-8")
+    (case_dir / f"{script_id}.json").write_text(json_content, encoding="utf-8")
     
+    # Generate conftest.py for consistency
+    conftest_content = f"""import pytest
+import json
+import os
+
+@pytest.fixture
+def config():
+    config_path = os.path.join(os.path.dirname(__file__), "{script_id}.json")
+    if os.path.exists(config_path):
+        with open(config_path, "r") as f:
+            return json.load(f)
+    return {{}}
+"""
+    (case_dir / "conftest.py").write_text(conftest_content, encoding="utf-8")
+
     # Generate Python Script (Visual Regression Mode)
     py_content = f"""import os
 import cv2
 import numpy as np
 import time
 import allure
+import pytest
 from playwright.sync_api import sync_playwright
 
 class VisualRunner:
@@ -803,13 +895,16 @@ class VisualRunner:
         return False
 
 @allure.title("{case_name}")
-def test_run_case():
-    assets = os.path.abspath("{script_id}")
+def test_run_case(config):
+    # assets are in the same folder
+    assets = os.path.dirname(__file__)
     print(f"--- Starting Case: {case_name} ---")
+    target_url = config.get("url") or os.getenv("TARGET_URL") or "{task.url}"
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page(viewport={{"width": 1920, "height": 1080}})
-        page.goto("{task.url}")
+        context = browser.new_context(ignore_https_errors=True, viewport={{"width": 1920, "height": 1080}})
+        page = context.new_page()
+        page.goto(target_url)
         runner = VisualRunner(page, assets)
 """
     for i, s in enumerate(refined_steps):
@@ -818,7 +913,7 @@ def test_run_case():
         py_content += f"            print('\\nStep {i+1}: {desc}')\n"
         if "crop_image" in s:
             py_content += f"            success = runner.find_and_act('{s['crop_image']}', action='{s.get('action','click')}')\n"
-            py_content += f"            if not success: print('  [Warning] Step failed to find visual target.')\n"
+            py_content += f"            if not success: pytest.fail('Failed to find visual target {s['crop_image']}')\n"
         else:
             if "wait" in s['description'].lower():
                 py_content += "            time.sleep(5)\n"
@@ -826,7 +921,7 @@ def test_run_case():
         py_content += "            page.wait_for_timeout(1000)\n"
             
     py_content += "\n        print('\\n--- Case Execution Finished ---')\n        browser.close()\n\nif __name__ == '__main__':\n    import pytest\n    pytest.main([__file__, '--alluredir=./allure-results'])"
-    (base_dir / f"{script_id}.py").write_text(py_content, encoding="utf-8")
+    (case_dir / f"test_{script_id}.py").write_text(py_content, encoding="utf-8")
     
     return {"status": "success", "case_id": case_id}
 
@@ -951,43 +1046,28 @@ async def replan_task(task_id: str, request: Request, db: Session = Depends(get_
 
     return {"status": "replan_dispatched"}
 
-def generate_case_script(case: ComposedTestCase, db: Session):
-    """Generates an official Python script for a test case to enable Allure reporting."""
-    script_id = case.id
-    base_dir = SCRIPTS_DIR / f"group_{case.group_id}" / "shared"
-    case_dir = base_dir / script_id
-    base_dir.mkdir(parents=True, exist_ok=True)
-    case_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        steps = json.loads(case.steps_json)
-        if not isinstance(steps, list):
-            if isinstance(steps, dict) and "steps" in steps:
-                steps = steps["steps"]
-            else:
-                steps = []
-    except:
-        steps = []
-
-    case_name = case.name or f"Test Case {case.id}"
-    base_url = case.url or "https://auto-core.qa.fortinet-us.com" # Fallback if empty
+def generate_script_from_steps(name: str, url: str, script_id: str, steps: list, db: Session) -> str:
+    """Generates the Python script content from logical steps."""
+    case_name = name or f"Test Case {script_id}"
+    base_url = url or "https://auto-core.qa.fortinet-us.com"
     
-    # 1. Generate conftest.py with a 'config' fixture
-    conftest_content = f"""import pytest
-import json
-import os
+    # Pre-scan for used schemas to generate direct imports
+    from app.engine.soar.registry import registry
+    used_schemas = {} # {service_name: set(schema_names)}
+    for s in steps:
+        action = s.get('action') or s.get('action_name')
+        if action and '.' in action:
+            svc_name = action.split('.')[0]
+            if action in registry._actions:
+                schema_cls = registry._actions[action]['schema']
+                if schema_cls:
+                    if svc_name not in used_schemas: used_schemas[svc_name] = set()
+                    used_schemas[svc_name].add(schema_cls.__name__)
 
-@pytest.fixture
-def config():
-    config_path = os.path.join(os.path.dirname(__file__), "{script_id}.json")
-    if os.path.exists(config_path):
-        with open(config_path, "r") as f:
-            return json.load(f)
-    return {{}}
-"""
-    (case_dir / "conftest.py").write_text(conftest_content, encoding="utf-8")
+    schema_imports = ""
+    for svc, schemas in used_schemas.items():
+        schema_imports += f"from app.engine.soar.schemas.{svc} import {', '.join(schemas)}\n"
 
-    # 2. Generate Python Script (Mixed Mode: Direct Imports + SOAR Services)
     py_content = f"""import os
 import cv2
 import numpy as np
@@ -996,14 +1076,16 @@ import allure
 import json
 import asyncio
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.async_api import async_playwright
 from app.engine.soar.core.driver.playwright_driver import PlaywrightDriver
 
 # Directly import SOAR services for better readability and grouping
 from app.engine.soar.services.web import WebPortalService
 from app.engine.soar.services.fgt import FgtWebService
-from app.engine.soar.services.fic import FicWebService
+from app.engine.soar.services.fic import FICService
 
+# Directly import Request Schemas for explicit parameterization
+{schema_imports}
 class CaseRunner:
     def __init__(self, page, assets_dir, task_id):
         self.page = page
@@ -1014,7 +1096,7 @@ class CaseRunner:
         # Initialize SOAR services
         self.web = WebPortalService(self.driver)
         self.fgt = FgtWebService(self.driver)
-        self.fic = FicWebService(self.driver)
+        self.fic = FICService(self.driver)
         
     def find_and_act(self, img_name, action="click", text=None):
         img_path = os.path.join(self.assets_dir, img_name)
@@ -1047,17 +1129,28 @@ class CaseRunner:
         allure.attach(f"No match found for {{img_name}}. Best confidence: {{max_val:.2f}}", name="Failure Detail", attachment_type=allure.attachment_type.TEXT)
         return False
 
+async def attach_failure_screenshot(page, name="Failure screenshot"):
+    try:
+        screenshot = await page.screenshot(full_page=True)
+        allure.attach(screenshot, name=name, attachment_type=allure.attachment_type.PNG)
+    except Exception as screenshot_error:
+        allure.attach(str(screenshot_error), name="Failure screenshot capture error", attachment_type=allure.attachment_type.TEXT)
+
 @allure.title("{case_name}")
 def test_run_case(config):
+    asyncio.run(_run_case(config))
+
+async def _run_case(config):
     # assets are in the same folder
     assets = os.path.dirname(__file__)
-    target_url = config.get("url") or "{base_url}"
-    task_id = config.get("task_id", "{script_id}")
+    target_url = config.get("url") or os.getenv("TARGET_URL") or "{base_url}"
+    task_id = os.getenv("TASK_ID") or config.get("task_id", "{script_id}")
     
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page(viewport={{"width": 1920, "height": 1080}})
-        page.goto(target_url)
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        context = await browser.new_context(ignore_https_errors=True, viewport={{"width": 1920, "height": 1080}})
+        page = await context.new_page()
+        await page.goto(target_url)
         runner = CaseRunner(page, assets, task_id)
         
         # Initialize driver for Lego blocks
@@ -1080,116 +1173,203 @@ def test_run_case(config):
             
             py_content += f"            print('Executing Lego Block: {action}')\n"
             py_content += f"            try:\n"
-            py_content += f"                loop = asyncio.get_event_loop()\n"
-            if service_name and service_name in ['fgt', 'web', 'fic']:
-                py_content += f"                res = loop.run_until_complete(runner.{service_name}.{method_name}(**{params}))\n"
-                py_content += f"                if not res.success: pytest.fail(res.message)\n"
+            schema_name = None
+            if action in registry._actions:
+                schema_cls = registry._actions[action]['schema']
+                if schema_cls:
+                    schema_name = schema_cls.__name__
+
+            # Check if this is a database-defined code block
+            db_block = db.query(MetaTestCase).filter(MetaTestCase.name == action).first() if db else None
+            if db_block and db_block.steps_json and ("def " in db_block.steps_json or "import " in db_block.steps_json):
+                py_content += f"            # Database-defined code block: {action}\n"
+                # Indent the embedded code
+                indented_code = "\n".join(["                " + line for line in db_block.steps_json.split("\n")])
+                py_content += indented_code + "\n"
+            elif service_name and service_name in ['fgt', 'web', 'fic']:
+                if schema_name:
+                    py_content += f"                res = await runner.{service_name}.{method_name}({schema_name}(**{params}))\n"
+                else:
+                    py_content += f"                res = await runner.{service_name}.{method_name}(**{params})\n"
+                py_content += f"                if not res.success:\n"
+                py_content += f"                    await attach_failure_screenshot(page, 'Failure after {action}')\n"
+                py_content += f"                    pytest.fail(res.message)\n"
             else:
                 py_content += f"                from app.engine.soar.registry import registry\n"
-                py_content += f"                loop.run_until_complete(registry.execute('{action}', runner.driver, **{params}))\n"
-            py_content += f"            except Exception as e: pytest.fail(f'Lego execution failed: {{e}}')\n"
+                py_content += f"                await registry.execute('{action}', runner.driver, **{params})\n"
+            py_content += f"            except Exception as e:\n"
+            py_content += f"                await attach_failure_screenshot(page, 'Exception during {action}')\n"
+            py_content += f"                pytest.fail(f'Lego execution failed: {{e}}')\n"
         
-        py_content += "            page.wait_for_timeout(1000)\n"
+        py_content += "            await page.wait_for_timeout(1000)\n"
             
-    py_content += "\n        browser.close()\n\nif __name__ == '__main__':\n    import pytest\n    pytest.main([__file__, '--alluredir=./allure-results'])"
+    py_content += "\n        await browser.close()\n\nif __name__ == '__main__':\n    import pytest\n    pytest.main([__file__, '--alluredir=./allure-results'])"
+    return py_content
+
+def generate_case_script(case: ComposedTestCase, db: Session):
+    """Generates an official Python script for a test case to enable Allure reporting."""
+    script_id = case.id
+    base_dir = SCRIPTS_DIR / f"group_{case.group_id}" / "shared"
+    case_dir = base_dir / script_id
+    base_dir.mkdir(parents=True, exist_ok=True)
+    case_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        steps = json.loads(case.steps_json)
+        if not isinstance(steps, list):
+            if isinstance(steps, dict) and "steps" in steps:
+                steps = steps["steps"]
+            else:
+                steps = []
+    except:
+        steps = []
+
+    # 1. Generate conftest.py with a 'config' fixture
+    conftest_content = f"""import pytest
+import json
+import os
+
+@pytest.fixture
+def config():
+    config_path = os.path.join(os.path.dirname(__file__), "{script_id}.json")
+    if os.path.exists(config_path):
+        with open(config_path, "r") as f:
+            return json.load(f)
+    return {{}}
+"""
+    (case_dir / "conftest.py").write_text(conftest_content, encoding="utf-8")
+
+    # 2. Generate Python Script content
+    py_content = generate_script_from_steps(case.name, case.url, script_id, steps, db)
     (case_dir / f"test_{script_id}.py").write_text(py_content, encoding="utf-8")
     
-    # Also save metadata/config in the case folder
+    # 3. Also save metadata/config in the case folder
     case_data = {
         "case_id": script_id,
-        "goal": case_name,
-        "url": base_url,
+        "goal": case.name or f"Test Case {{script_id}}",
+        "url": case.url or "https://auto-core.qa.fortinet-us.com",
         "group_id": case.group_id,
         "plan": {"steps": steps},
         "credentials": {}, # Placeholder
         "created_at": datetime.utcnow().isoformat()
     }
     (case_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
-    (base_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
-    
-    # Also save metadata/config in the case folder
-    case_data = {
-        "case_id": script_id,
-        "goal": case_name,
-        "url": base_url,
-        "group_id": case.group_id,
-        "plan": {"steps": steps},
-        "credentials": {}, # Placeholder
-        "created_at": datetime.utcnow().isoformat()
-    }
-    (case_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
-    
-    # Also keep a legacy JSON in the base shared folder if needed for backward compatibility
     (base_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
 
-@router.post("/tasks/execute-case/{case_id}")
+@router.post("/test-cases/execute-case/{case_id}")
 async def execute_case(
     case_id: str,
     url: Optional[str] = Body(None),
     credential_id: Optional[int] = Body(None),
-    config_map_id: Optional[int] = Body(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
     if not case:
         raise HTTPException(status_code=404, detail="Test case not found")
+    if case.is_disabled:
+        raise HTTPException(status_code=400, detail="Test case is disabled")
+    user_group_ids = [g.id for g in current_user.groups]
+    if current_user.role != "admin" and case.group_id not in user_group_ids:
+        raise HTTPException(status_code=403, detail="You do not have permission to execute this test case.")
     
     # Ensure script exists
     generate_case_script(case, db)
 
-    task_id = f"task_{uuid.uuid4().hex[:8]}"
+    run_id = f"run_{uuid.uuid4().hex[:8]}"
     
     # Use provided values or defaults from case
     final_url = url or case.url
-    final_platform_config = case.platform_config
     
-    # Normalize plan format: MissionLogic expects {"steps": [...]}
-    try:
-        steps = json.loads(case.steps_json)
-        if isinstance(steps, list):
-            task_plan = json.dumps({"steps": steps})
-        else:
-            task_plan = case.steps_json
-    except:
-        task_plan = case.steps_json
-
-    new_task = Task(
-        id=task_id,
-        url=final_url,
-        goal=case.goal,
+    new_run = TestCaseRun(
+        id=run_id,
         case_id=case.id,
-        group_id=case.group_id,
-        platform=case.platform,
-        platform_config=final_platform_config,
-        credential_id=credential_id,
-        config_map_id=config_map_id,
+        url=final_url,
+        status="running",
         creator_id=current_user.id,
-        status="running", # Start immediately
-        is_public=False,
-        generation_mode="precise",
-        enable_uiux=case.enable_uiux,
-        plan=task_plan,
+        group_id=case.group_id,
+        credential_id=credential_id,
         started_at=datetime.utcnow()
     )
-    db.add(new_task); db.commit()
+    db.add(new_run); db.commit()
 
-    execute_automation_task.delay(task_id)
+    from app.engine.worker import execute_test_case_task
+    execute_test_case_task.delay(run_id)
     
-    return {"status": "dispatched", "task_id": task_id}
+    return {"status": "dispatched", "run_id": run_id}
+
+@router.get("/test-runs")
+async def list_test_runs(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    query = db.query(TestCaseRun)
+    if current_user.role != "admin":
+        group_ids = [g.id for g in current_user.groups]
+        query = query.filter(TestCaseRun.group_id.in_(group_ids))
+    
+    runs = query.order_by(TestCaseRun.created_at.desc()).all()
+    return [{
+        "id": r.id,
+        "case_id": r.case_id,
+        "case_name": r.case.name if r.case else "Deleted Case",
+        "url": r.url,
+        "status": r.status,
+        "group": r.group.name if r.group else "Global",
+        "creator": r.creator.username if r.creator else "System",
+        "created_at": r.created_at.isoformat(),
+        "started_at": r.started_at.isoformat() if r.started_at else None,
+        "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+        "failure_reason": r.failure_reason,
+        "report_url": r.report_url
+    } for r in runs]
+
+@router.get("/test-runs/{run_id}")
+async def get_test_run_detail(run_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    run = db.query(TestCaseRun).filter(TestCaseRun.id == run_id).first()
+    if not run: raise HTTPException(status_code=404)
+    user_group_ids = [g.id for g in current_user.groups]
+    if current_user.role != "admin" and run.group_id not in user_group_ids:
+        raise HTTPException(status_code=403, detail="Not authorized for this test run")
+    return {
+        "id": run.id,
+        "case_name": run.case.name if run.case else "Deleted Case",
+        "url": run.url,
+        "status": run.status,
+        "failure_reason": run.failure_reason,
+        "report_url": run.report_url,
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None
+    }
+
+@router.delete("/test-runs/{run_id}")
+async def delete_test_run(run_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    run = db.query(TestCaseRun).filter(TestCaseRun.id == run_id).first()
+    if not run: raise HTTPException(status_code=404, detail="Test run not found")
+    if run.creator_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized to delete this test run")
+    if run.status in ["pending", "running"]:
+        raise HTTPException(status_code=409, detail="Cannot delete a test run while it is active")
+
+    db.delete(run)
+    db.commit()
+
+    run_dir = REPORTS_DIR / run_id
+    if run_dir.exists() and run_dir.is_dir():
+        shutil.rmtree(run_dir)
+
+    redis_client.delete(f"test_run:{run_id}:latest")
+    return {"status": "success"}
 
 @router.get("/history/stats")
 async def get_history_stats(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     from sqlalchemy import func
     from datetime import timedelta
     
-    # Base query for tasks the user can see (Only Test Case runs)
+    # Base query for AI Mission tasks (not tied to a case)
     if current_user.role == "admin":
-        base_query = db.query(Task).filter(Task.case_id != None)
+        base_query = db.query(Task).filter(Task.case_id == None)
     else:
         group_ids = [g.id for g in current_user.groups]
         base_query = db.query(Task).filter(
-            Task.case_id != None,
+            Task.case_id == None,
             or_(
                 Task.creator_id == current_user.id,
                 (Task.is_public == True) & (Task.group_id.in_(group_ids))
@@ -1197,7 +1377,7 @@ async def get_history_stats(db: Session = Depends(get_db), current_user: User = 
         )
 
     # 1. Status Counts
-    stats_query = db.query(Task.status, func.count(Task.id)).filter(Task.case_id != None)
+    stats_query = db.query(Task.status, func.count(Task.id)).filter(Task.case_id == None)
     if current_user.role != "admin":
         group_ids = [g.id for g in current_user.groups]
         stats_query = stats_query.filter(
@@ -1320,11 +1500,6 @@ async def trigger_sync_library(background_tasks: BackgroundTasks, current_user: 
     check_admin(current_user)
     background_tasks.add_task(sync_library)
     return {"status": "sync_started"}
-
-from app.engine.rag_engine import RAGEngine
-
-# Initialize RAG Engine globally
-rag_engine = RAGEngine()
 
 @router.post("/knowledge/query")
 async def query_knowledge(query: str = Body(..., embed=True), current_user: User = Depends(get_current_user)):

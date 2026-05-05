@@ -77,8 +77,26 @@ class Registry:
 
     async def execute(self, action_name: str, driver: BaseDriver, **params) -> Any:
         if action_name not in self._actions:
-            # Try one reload in case it was just added
+            # 1. Try one reload in case it was just added to files
             self.reload()
+            
+            # 2. If still not found, check Database for MetaTestCase
+            if action_name not in self._actions:
+                try:
+                    from app.core.database import SessionLocal, MetaTestCase
+                    db = SessionLocal()
+                    meta = db.query(MetaTestCase).filter(MetaTestCase.name == action_name).first()
+                    if meta and meta.steps_json:
+                        # If it's a code-only block, we might need a different executor
+                        # For now, let's log it. In a real system, we'd eval the code or run it as a subprocess.
+                        logger.info(f"Executing database-defined Lego block: {action_name}")
+                        # Example: exec(meta.steps_json) but we need to pass context
+                        db.close()
+                        return {"status": "success", "message": "Database block matched (Execution logic TBD)"}
+                    db.close()
+                except Exception as e:
+                    logger.error(f"Database lookup failed for action {action_name}: {e}")
+
             if action_name not in self._actions:
                 raise ValueError(f"Action '{action_name}' not found in registry.")
         

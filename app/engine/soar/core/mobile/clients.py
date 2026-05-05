@@ -103,7 +103,7 @@ class EmulatorCloudClient:
     """Client for Emulator Cloud Hub API."""
     def __init__(self, base_url: str = "http://10.160.24.88:32677"):
         self.base_url = base_url.rstrip("/")
-        self.client = httpx.AsyncClient(timeout=10.0)
+        self.client = httpx.AsyncClient(timeout=20.0)
 
     async def get_status(self) -> bool:
         """Checks if the service is ready."""
@@ -127,7 +127,7 @@ class EmulatorCloudClient:
             for d in device_list:
                 devices.append(DeviceInfo(
                     id=d.get("pod_name", "unknown"),
-                    name=d.get("avd_name", "Android Emulator"),
+                    name=f"Cloud-Android-{d.get('version', '??')}",
                     platform="android",
                     version=d.get("version", "unknown"),
                     status="available" if d.get("status") == "Running" else "busy",
@@ -139,21 +139,87 @@ class EmulatorCloudClient:
             logger.error(f"Failed to fetch active emulators: {e}")
             return []
 
-    async def create_emulator(self, avd_name: str, platform_id: str) -> Dict[str, Any]:
-        """Triggers emulator creation."""
+    async def create_emulator(self, version: str = "14", creator: str = "automation") -> Optional[str]:
+        """Triggers emulator creation and returns pod_name."""
         try:
-            payload = {"avd_name": avd_name, "platform_id": platform_id}
+            payload = {"os": "android", "version": version, "creator": creator}
+            logger.info(f"Requesting emulator creation: {payload}")
             response = await self.client.post(f"{self.base_url}/dhub/emulator/create", json=payload)
             response.raise_for_status()
-            return response.json()
+            data = response.json()
+            return data.get("pod_name")
         except Exception as e:
             logger.error(f"Failed to create emulator: {e}")
-            return {"error": str(e)}
+            return None
 
-    async def delete_emulator(self, pod_name: str) -> bool:
+    async def check_emulator(self, pod_name: str) -> Optional[int]:
+        """Checks pod status and returns adb_port if Running."""
+        try:
+            response = await self.client.get(f"{self.base_url}/dhub/emulator/check/{pod_name}")
+            response.raise_for_status()
+            data = response.json()
+            results = data.get("results", {})
+            if results.get("status") == "Running":
+                return results.get("adb_port")
+            return None
+        except Exception as e:
+            logger.error(f"Error checking emulator {pod_name}: {e}")
+            return None
+
+    async def check_device_status(self, pod_name: str) -> bool:
+        """Checks if the android device inside the pod is ready."""
+        try:
+            response = await self.client.get(f"{self.base_url}/dhub/emulator/device/check/{pod_name}")
+            response.raise_for_status()
+            data = response.json()
+            results = data.get("results", {})
+            if not isinstance(results, str) and results.get("status") == "ready":
+                return True
+            return False
+        except Exception as e:
+            logger.error(f"Error checking device status for {pod_name}: {e}")
+            return False
+
+    async def provision_and_wait(self, version: str = "14", timeout: int = 180) -> Optional[Dict[str, Any]]:
+        """Full lifecycle: Create -> Wait for Pod -> Wait for Device."""
+        pod_name = await self.create_emulator(version)
+        if not pod_name:
+            return None
+        
+        logger.info(f"Emulator pod created: {pod_name}. Waiting for readiness...")
+        
+        start_time = asyncio.get_event_loop().time()
+        adb_port = None
+        
+        # Phase 1: Wait for Pod 'Running'
+        while asyncio.get_event_loop().time() - start_time < timeout:
+            adb_port = await self.check_emulator(pod_name)
+            if adb_port:
+                logger.info(f"Pod {pod_name} is Running. ADB Port: {adb_port}")
+                break
+            await asyncio.sleep(5)
+        
+        if not adb_port:
+            logger.error(f"Timeout waiting for pod {pod_name} to be Running")
+            await self.delete_emulator(pod_name)
+            return None
+            
+        # Phase 2: Wait for Device 'ready'
+        while asyncio.get_event_loop().time() - start_time < timeout:
+            if await self.check_device_status(pod_name):
+                logger.info(f"Device in pod {pod_name} is ready.")
+                return {"pod_name": pod_name, "adb_port": adb_port}
+            await asyncio.sleep(5)
+            
+        logger.error(f"Timeout waiting for device in pod {pod_name} to be ready")
+        await self.delete_emulator(pod_name)
+        return None
+
+    async def delete_emulator(self, pod_name: str, creator: str = "automation") -> bool:
         """Deletes/Terminates an emulator."""
         try:
-            payload = {"pod_name": pod_name}
+            payload = {"pod_name": pod_name, "creator": creator}
+            logger.info(f"Deleting emulator: {payload}")
             response = await self.client.post(f"{self.base_url}/dhub/emulator/delete", json=payload)
             return response.status_code == 200
         except Exception as e:

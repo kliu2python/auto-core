@@ -48,3 +48,7 @@ class FICService:
         except Exception as e:
             logger.error(f"FIC Login failed: {e}")
             return ActionResponse(success=False, message=str(e))
+
+
+# Backward-compatible name used by older generated scripts.
+FicWebService = FICService

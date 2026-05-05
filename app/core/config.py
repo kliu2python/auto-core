@@ -13,12 +13,8 @@ KNOWLEDGE_DIR = BASE_DIR / "knowledge"
 
 # Docker Host Path for volume mounting
 REPORTS_HOST_PATH = os.getenv("REPORTS_HOST_PATH", "/home/fortinet/gui-automation-core/reports")
-
-# Jenkins Configuration
-JENKINS_URL = os.getenv("JENKINS_URL", "http://10.160.13.30:8080")
-JENKINS_USER = os.getenv("JENKINS_USER", "taas-api")
-JENKINS_TOKEN = os.getenv("JENKINS_TOKEN", "11ceefb047eaa9893093f6a7b334df7ca0")
-JENKINS_JOB_NAME = os.getenv("JENKINS_JOB_NAME", "Auto-Core-Test-Runner")
+SCRIPTS_HOST_PATH = os.getenv("SCRIPTS_HOST_PATH", "/home/fortinet/gui-automation-core/scripts")
+APP_HOST_PATH = os.getenv("APP_HOST_PATH", "/home/fortinet/gui-automation-core/app")
 
 # Ensure directories exist
 for d in [SCRIPTS_DIR, REPORTS_DIR, KNOWLEDGE_DIR]:

@@ -98,6 +98,16 @@ class MobileCLIDriver(BaseDriver):
         provider = platform_config.get("provider", "gads")
         await self.run_cmd(f"use --owner {owner} --pool {pool} --provider {provider} --device {udid}")
         
+        # 4. Optional App Installation
+        local_app = platform_config.get("local_app_path")
+        if local_app:
+            logger.info(f"Installing app from {local_app}...")
+            try:
+                await self.run_cmd(f"install {local_app}")
+            except Exception as e:
+                logger.error(f"Installation failed: {e}")
+                # We don't necessarily want to crash if it's already installed or other minor issues
+        
         logger.info("Mobile CLI environment ready.")
 
     async def navigate(self, app_package_or_url: str, extra: Optional[Dict[str, Any]] = None) -> None:

@@ -83,6 +83,12 @@
                         <button class="side-btn" data-tab="tab-runners">
                             <i data-lucide="play-circle"></i><span class="btn-text">Run Test</span>
                         </button>
+                        <button class="side-btn" data-tab="tab-test-runs">
+                            <i data-lucide="list-checks"></i><span class="btn-text">Test Runs</span>
+                        </button>
+                        <button class="side-btn" data-tab="tab-history">
+                            <i data-lucide="history"></i><span class="btn-text">Mission History</span>
+                        </button>
                     </div>
                 </div>
 
@@ -127,6 +133,9 @@
                     <button class="side-btn" data-tab="tab-admin-groups" onclick="CaseArchive.switchTab('tab-admin-groups'); AdminPanel.load('groups')">
                         <i data-lucide="layers"></i><span class="btn-text">Group Management</span>
                     </button>
+                    <button class="side-btn" data-tab="tab-admin-mobile-apps" onclick="CaseArchive.switchTab('tab-admin-mobile-apps'); AdminPanel.load('mobile-apps')">
+                        <i data-lucide="smartphone"></i><span class="btn-text">Mobile Apps</span>
+                    </button>
                     <button class="side-btn" data-tab="tab-admin-logs" onclick="CaseArchive.switchTab('tab-admin-logs'); AdminPanel.load('logs')">
                         <i data-lucide="terminal"></i><span class="btn-text">Log Center</span>
                     </button>
@@ -170,6 +179,8 @@
                 <div id="mission-footer"></div>
             </div>
             <section id="tab-runners" class="tab-content"></section>
+            <section id="tab-test-runs" class="tab-content"></section>
+            <section id="tab-history" class="tab-content"></section>
             <section id="tab-knowledge" class="tab-content"></section>
             <section id="tab-credentials" class="tab-content"></section>
             <section id="tab-cases" class="tab-content active"></section>
@@ -177,13 +188,20 @@
             <section id="tab-profile" class="tab-content"></section>
             <section id="tab-admin-users" class="tab-content"></section>
             <section id="tab-admin-groups" class="tab-content"></section>
+            <section id="tab-admin-mobile-apps" class="tab-content"></section>
             <section id="tab-admin-logs" class="tab-content"></section>
             <section id="tab-admin-tools" class="tab-content"></section>
         </main>
     </div>
 
+<<<<<<< HEAD
     <script src="/static/js/app.js?v=20260507_v27"></script>
+=======
+    <script src="/static/js/app.js?v=20260501_v2"></script>
+>>>>>>> 73d0e37 (v3.1: commit before the merge)
     <script src="/static/js/runners.js?v=2"></script>
+    <script src="/static/js/test_runs.js?v=2"></script>
+    <script src="/static/js/history.js?v=1"></script>
     <div id="toast-container"></div>
 </body>
 </html>

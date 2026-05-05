@@ -1,6 +1,7 @@
 import json
 import base64
 import asyncio
+import inspect
 import logging
 import time
 import re
@@ -33,6 +34,25 @@ class PlaywrightDriver(BaseDriver):
     def reset_timer(self):
         self.start_ts = time.time()
         self.timeline = []
+
+    def _has_local_page(self) -> bool:
+        return getattr(self, "page", None) is not None
+
+    async def _maybe_await(self, value):
+        if inspect.isawaitable(value):
+            return await value
+        return value
+
+    async def _local_locator(self, locator: str):
+        last_error = None
+        for candidate in [part.strip() for part in str(locator).split(",") if part.strip()]:
+            try:
+                loc = self.page.locator(candidate).first
+                await self._maybe_await(loc.wait_for(state="attached", timeout=5000))
+                return loc
+            except Exception as e:
+                last_error = e
+        raise last_error or RuntimeError(f"Unable to resolve locator: {locator}")
 
     def _log_action(self, action: str, params: dict, start_ts: Optional[float] = None):
         ts = start_ts if start_ts is not None else time.time()
@@ -121,7 +141,11 @@ class PlaywrightDriver(BaseDriver):
     async def click(self, locator: str, extra: Optional[Dict[str, Any]] = None) -> None:
         start_ts = time.time()
         resolved = await self._resolve_locator(locator)
-        await self.run_cmd(f"click {locator} --wait 500")
+        if self._has_local_page():
+            loc = await self._local_locator(resolved)
+            await self._maybe_await(loc.click(timeout=10000))
+        else:
+            await self.run_cmd(f"click {locator} --wait 500")
         self._log_action("click", {"locator": resolved, "original_ref": str(locator)}, start_ts=start_ts)
         await self._push_live_update(f"Clicked {resolved}", extra=extra)
 
@@ -143,31 +167,52 @@ class PlaywrightDriver(BaseDriver):
         resolved_loc = await self._resolve_locator(locator)
         # Use escaped text for shell command
         safe_text = resolved_text.replace('"', '\\"')
-        await self.run_cmd(f"fill {locator} \"{safe_text}\"")
+        if self._has_local_page():
+            loc = await self._local_locator(resolved_loc)
+            await self._maybe_await(loc.fill(resolved_text, timeout=10000))
+        else:
+            await self.run_cmd(f"fill {locator} \"{safe_text}\"")
         self._log_action("type", {"locator": resolved_loc, "text": resolved_text, "original_ref": str(locator)}, start_ts=start_ts)
         await self._push_live_update(f"Typed in {resolved_loc}", extra=extra)
 
     async def navigate(self, url: str, extra: Optional[Dict[str, Any]] = None) -> None:
         start_ts = time.time()
-        # Set larger viewport to see more elements
-        await self.run_cmd("set viewport 1920 1080")
-        await self.run_cmd(f"open \"{url}\" --ignore-https-errors")
+        if self._has_local_page():
+            await self._maybe_await(self.page.set_viewport_size({"width": 1920, "height": 1080}))
+            await self._maybe_await(self.page.goto(url, wait_until="domcontentloaded", timeout=30000))
+        else:
+            # Set larger viewport to see more elements
+            await self.run_cmd("set viewport 1920 1080")
+            await self.run_cmd(f"open \"{url}\" --ignore-https-errors")
         self._log_action("navigate", {"url": url}, start_ts=start_ts)
         await asyncio.sleep(2)
         await self._push_live_update(f"Navigated to {url}", extra=extra)
 
     async def scroll_to(self, direction: str, extra: Optional[Dict[str, Any]] = None) -> None:
-        await self.run_cmd(f"scroll {direction} 500")
+        if self._has_local_page():
+            delta = 500 if direction in ("down", "right") else -500
+            if direction in ("left", "right"):
+                await self._maybe_await(self.page.mouse.wheel(delta, 0))
+            else:
+                await self._maybe_await(self.page.mouse.wheel(0, delta))
+        else:
+            await self.run_cmd(f"scroll {direction} 500")
         self._log_action("scroll", {"direction": direction})
         await self._push_live_update(f"Scrolled {direction}", extra=extra)
 
     async def scroll_into_view(self, locator: str, extra: Optional[Dict[str, Any]] = None) -> None:
         resolved = await self._resolve_locator(locator)
-        await self.run_cmd(f"scrollintoview {locator}")
+        if self._has_local_page():
+            loc = await self._local_locator(resolved)
+            await self._maybe_await(loc.scroll_into_view_if_needed(timeout=10000))
+        else:
+            await self.run_cmd(f"scrollintoview {locator}")
         self._log_action("scroll_into_view", {"locator": resolved, "original_ref": str(locator)})
         await self._push_live_update(f"Scrolled {resolved} into view", extra=extra)
 
     async def find(self, locator: str, timeout: int = 10) -> Any:
+        if self._has_local_page():
+            return await self.is_visible(locator, timeout=timeout)
         res = await self.run_cmd(f"get box {locator} --json")
         try: return json.loads(res).get("success", False)
         except: return False
@@ -176,13 +221,39 @@ class PlaywrightDriver(BaseDriver):
         return await self.find(f"text='{text}'" if exact else f"text*='{text}'")
 
     async def is_visible(self, locator: str, timeout: Optional[int] = None) -> bool:
+        if self._has_local_page():
+            deadline = time.time() + (timeout or 10)
+            while time.time() < deadline:
+                for candidate in [part.strip() for part in str(locator).split(",") if part.strip()]:
+                    try:
+                        visible = await self._maybe_await(
+                            self.page.locator(candidate).first.is_visible(timeout=500)
+                        )
+                        if visible:
+                            return True
+                    except Exception:
+                        pass
+                await asyncio.sleep(0.1)
+            return False
         res = await self.run_cmd(f"get box {locator} --json")
         try: return json.loads(res).get("success", False)
         except: return False
 
-    async def get_text(self, locator: str) -> str: return await self.run_cmd(f"get text {locator}")
-    async def get_attribute(self, locator: str, attr: str) -> str: return await self.run_cmd(f"get attr {locator} {attr}")
+    async def get_text(self, locator: str) -> str:
+        if self._has_local_page():
+            loc = await self._local_locator(locator)
+            return await self._maybe_await(loc.inner_text(timeout=10000))
+        return await self.run_cmd(f"get text {locator}")
+
+    async def get_attribute(self, locator: str, attr: str) -> str:
+        if self._has_local_page():
+            loc = await self._local_locator(locator)
+            return await self._maybe_await(loc.get_attribute(attr, timeout=10000)) or ""
+        return await self.run_cmd(f"get attr {locator} {attr}")
+
     async def execute_script(self, script: str, *args: Any) -> Any:
+        if self._has_local_page():
+            return await self._maybe_await(self.page.evaluate(script, *args))
         b64 = base64.b64encode(script.encode('utf-8')).decode('utf-8')
         return await self.run_cmd(f"eval -b {b64}")
 
@@ -213,6 +284,9 @@ class PlaywrightDriver(BaseDriver):
 
     async def get_screenshot(self) -> bytes:
         """Robust screenshot capture with docker-cp for reliable DooD retrieval."""
+        if self._has_local_page():
+            return await self._maybe_await(self.page.screenshot(full_page=False))
+
         mnt_path = f"/app/reports/{self.task_id}/last_snap.png"
         host_snap = self.report_dir / "last_snap.png"
         

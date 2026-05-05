@@ -55,3 +55,6 @@ Thumbs.db
 GEMINI.md
 .agents/
 skills-lock.json
+
+scripts/group_*/
+agent-mobile/

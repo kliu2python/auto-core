@@ -4,6 +4,7 @@ import logging
 import tarfile
 import io
 from pathlib import Path
+from typing import Sequence, Union
 
 logger = logging.getLogger("DockerExecutor")
 
@@ -15,11 +16,17 @@ def get_docker_client():
         logger.error(f"Failed to connect to Docker Daemon: {e}")
         return None
 
-docker_sdk_client = get_docker_client()
+docker_sdk_client = None
 
 IMAGE_NAME = "automation-factory-executor:2.0"
 
 class DockerManager:
+    @staticmethod
+    def _normalize_exec_cmd(cmd: Union[str, Sequence[str]]):
+        if isinstance(cmd, str):
+            return ["bash", "-lc", cmd]
+        return cmd
+
     @staticmethod
     def _get_network():
         """Try to detect the current docker network if running inside one."""
@@ -57,6 +64,7 @@ class DockerManager:
                 existing_container.stop()
                 existing_container.remove(force=True)
         except docker.errors.NotFound:
+<<<<<<< HEAD
             pass  # Expected - no existing container
         except Exception as e:
             logger.warning(f"Error removing old container: {e}")
@@ -68,6 +76,13 @@ class DockerManager:
             # Ensure host directory exists before mounting
             os.makedirs(host_path, exist_ok=True)
 
+=======
+            from app.core.config import APP_HOST_PATH, REPORTS_HOST_PATH, SCRIPTS_HOST_PATH
+            host_path = f"{REPORTS_HOST_PATH}/{task_id}"
+            # Ensure host directory exists before mounting
+            os.makedirs(str(REPORTS_DIR / task_id), exist_ok=True)
+            
+>>>>>>> 73d0e37 (v3.1: commit before the merge)
             logger.info(f"Starting container: {container_name} with mount: {host_path}")
             return docker_sdk_client.containers.run(
                 IMAGE_NAME,
@@ -78,7 +93,9 @@ class DockerManager:
                 network=network,
                 shm_size="2g",
                 volumes={
-                    host_path: {'bind': f'/app/reports/{task_id}', 'mode': 'rw'}
+                    host_path: {'bind': f'/app/reports/{task_id}', 'mode': 'rw'},
+                    SCRIPTS_HOST_PATH: {'bind': '/app/scripts', 'mode': 'ro'},
+                    APP_HOST_PATH: {'bind': '/app/app', 'mode': 'ro'}
                 }
             )
         except Exception as e:
@@ -86,7 +103,12 @@ class DockerManager:
             raise
 
     @staticmethod
-    def run_command(task_id: str, cmd: str):
+    def run_command(task_id: str, cmd: str, env: dict = None):
+        exit_code, output = DockerManager.run_command_ex(task_id, cmd, env)
+        return output
+
+    @staticmethod
+    def run_command_ex(task_id: str, cmd: str, env: dict = None):
         global docker_sdk_client
         if not docker_sdk_client:
             docker_sdk_client = get_docker_client()
@@ -102,15 +124,15 @@ class DockerManager:
                 error_msg = exit_info.get('Error', '')
                 raise RuntimeError(f"Execution container exited unexpectedly (Code: {exit_code}). Error: {error_msg}")
             
-            logger.info(f"[Docker:{task_id}] CMD: {cmd}")
-            exit_code, output = container.exec_run(cmd)
+            exec_cmd = DockerManager._normalize_exec_cmd(cmd)
+            logger.info(f"[Docker:{task_id}] CMD: {cmd} ENV: {env}")
+            exit_code, output = container.exec_run(exec_cmd, environment=env)
             
-            # If the command itself failed critically (e.g. agent-browser crashed)
-            if exit_code is not None and exit_code != 0 and "agent-browser" in cmd:
-                # We only raise for automation tool failures, some shell commands might return non-zero normally
+            result = output.decode('utf-8')
+            if exit_code is not None and exit_code != 0:
                 logger.warning(f"[Docker:{task_id}] Command returned non-zero exit code: {exit_code}")
             
-            return output.decode('utf-8')
+            return exit_code, result
         except docker.errors.NotFound:
             raise RuntimeError(f"Execution container {container_name} not found.")
         except Exception as e:
@@ -127,9 +149,10 @@ class DockerManager:
         container_name = f"exec_{task_id}"
         container = docker_sdk_client.containers.get(container_name)
         
+        exec_cmd = DockerManager._normalize_exec_cmd(cmd)
         logger.info(f"[Docker:Stream:{task_id}] CMD: {cmd}")
         # exec_run with stream=True returns a generator of output chunks
-        exit_code, output = container.exec_run(cmd, stream=True)
+        exit_code, output = container.exec_run(exec_cmd, stream=True)
         return output
 
     @staticmethod

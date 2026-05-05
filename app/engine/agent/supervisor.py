@@ -36,6 +36,8 @@ class StreamingSupervisor:
         self.history = []
         self.banned_actions = []
         self.metadata = {"task_id": task_id, "steps": []}
+        self.active_emulator_pod = None
+        self.ec_client = EmulatorCloudClient()
 
     async def _trigger_uiux_analysis(self, driver: Any, action_desc: str, img_bytes: Optional[bytes] = None, language: str = "English"):
         try:
@@ -76,6 +78,15 @@ class StreamingSupervisor:
             if self.uiux_tasks:
                 await asyncio.gather(*self.uiux_tasks, return_exceptions=True)
                 await self.uiux_evaluator.generate_final_report()
+
+            # 5. Cleanup Cloud Emulator
+            if self.active_emulator_pod:
+                logger.info(f"[{self.task_id}] Deleting cloud emulator pod: {self.active_emulator_pod}")
+                await self.ec_client.delete_emulator(self.active_emulator_pod)
+                self.active_emulator_pod = None
+
+            # 6. Close clients
+            await self.ec_client.close()
         except Exception as e:
             logger.error(f"Asset saving failed: {e}")
 
@@ -139,18 +150,49 @@ class StreamingSupervisor:
                 await self._handle_browser_interstitials(driver, url)
             else:
                 # Mobile Platform Initialization
+                DockerManager.start_container(self.task_id)
                 config = json.loads(platform_config) if platform_config else {}
-                executor_url = "http://localhost:4723/wd/hub" # Default local
-                caps = config.get("capabilities", {})
                 
                 if platform == "android_emulator":
-                    # For now, using the known emulator cloud IP
-                    executor_url = "http://10.160.24.88:32677/wd/hub" 
-                elif platform in ["android_real", "ios_real"]:
-                    executor_url = "https://devicehub.qa.fortinet-us.com/grid"
-                
-                driver = AppiumDriver(self.task_id, caps, executor_url, on_step=self.on_step)
-                await driver.connect()
+                    version = config.get("version", "14")
+                    # Push status update to UI
+                    if self.on_step:
+                        await self.on_step({
+                            "task_id": self.task_id,
+                            "status": "running",
+                            "action": f"Provisioning Cloud Emulator (v{version})...",
+                            "plan_step_desc": "Allocating cloud resources for Android emulator"
+                        })
+                    
+                    res = await self.ec_client.provision_and_wait(version)
+                    if not res:
+                        raise RuntimeError(f"Failed to provision cloud emulator (version {version})")
+                    
+                    self.active_emulator_pod = res["pod_name"]
+                    adb_port = res["adb_port"]
+                    
+                    # Merge dynamic provisioning info into existing config (retains local_app_path, etc)
+                    config.update({
+                        "server_url": f"http://10.160.24.88:{adb_port}/wd/hub",
+                        "platform": "android",
+                        "udid": f"10.160.24.88:{adb_port}",
+                        "provider": "emulator_cloud",
+                        "owner": "automation",
+                        "pool": "cloud"
+                    })
+                    driver = MobileCLIDriver(self.task_id, on_step=self.on_step)
+                    await driver.connect(config)
+                elif platform in ["android_real", "ios_real", "mobile"]:
+                    # Real devices or generic mobile also use MobileCLIDriver
+                    driver = MobileCLIDriver(self.task_id, on_step=self.on_step)
+                    await driver.connect(config)
+                else:
+                    # Fallback to direct Appium for legacy or untracked configs
+                    executor_url = config.get("server_url", "http://localhost:4723/wd/hub")
+                    caps = config.get("capabilities", {})
+                    driver = AppiumDriver(self.task_id, caps, executor_url, on_step=self.on_step)
+                    await driver.connect()
+
                 if url: await driver.navigate(url)
 
             # PHASE 1: Plan Execution

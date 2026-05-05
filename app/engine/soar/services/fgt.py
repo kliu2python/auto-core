@@ -47,7 +47,7 @@ class FgtWebService:
             await self.driver.click(self.LOCATORS["login_button"])
 
             # Verify login success
-            is_logged_in = await self.driver.is_visible(self.LOCATORS["sidebar_system"], timeout=10)
+            is_logged_in = await self.driver.is_visible(self.LOCATORS["sidebar_system"], timeout=30)
             if not is_logged_in:
                 return ActionResponse(success=False, message="Login verification failed")
 

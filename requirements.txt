@@ -22,4 +22,3 @@ celery[redis]
 httpx
 pytest
 allure-pytest
-python-jenkins

@@ -166,6 +166,7 @@ const UI = {
         const modal = document.getElementById('active-modal-overlay');
         if (modal) modal.remove();
     },
+<<<<<<< HEAD
     // Toggle password visibility
     togglePasswordVisibility(inputId, btn) {
         const input = document.getElementById(inputId);
@@ -176,6 +177,15 @@ const UI = {
         btn.innerHTML = isHidden
             ? '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/><line x1="2" y1="2" x2="22" y2="22"/></svg>'
             : '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+=======
+    copyToClipboard(text) {
+        navigator.clipboard.writeText(text).then(() => {
+            this.toast('Copied to clipboard!', 'success');
+        }).catch(err => {
+            console.error('Copy failed:', err);
+            this.toast('Failed to copy', 'error');
+        });
+>>>>>>> 73d0e37 (v3.1: commit before the merge)
     },
     showImageDirect(url) {        const overlay = document.createElement('div');
         overlay.className = 'overlay';
@@ -1799,6 +1809,7 @@ document.querySelectorAll('.side-btn').forEach(btn => {
         else if (t === 'tab-admin-users') AdminPanel.load('users');
         else if (t === 'tab-admin-groups') AdminPanel.load('groups');
         else if (t === 'tab-runners') { Runners.load(); }
+        else if (t === 'tab-test-runs') { TestRunsTab.load(); }
         else if (t === 'tab-history') { HistoryTab.load(); }
         else if (t === 'tab-admin-tools') ToolManagement.load();
     };
@@ -2000,6 +2011,7 @@ const CaseArchive = {
                     <button class="btn btn-outline btn-sm" onclick="CaseArchive.prevPage()"><i data-lucide="chevron-left"></i></button>
                     <span style="font-size:12px; font-weight:700">${this.page} / ${totalPages}</span>
                     <button class="btn btn-outline btn-sm" onclick="CaseArchive.nextPage()"><i data-lucide="chevron-right"></i></button>
+<<<<<<< HEAD
                 `;
             }
             const tableBody = container.querySelector('#case-table-body');
@@ -2007,6 +2019,35 @@ const CaseArchive = {
                 tableBody.innerHTML = tableRows;
             }
         }
+=======
+                </div>
+            </div>
+            <div class="card" style="padding:0; overflow:hidden">
+                <table class="library-table">
+                    <thead><tr><th>Test Case Name</th><th>Project</th><th>Tags</th><th style="width:180px">Actions</th></tr></thead>
+                    <tbody>
+                        ${paginated.length ? paginated.map(c => `
+                            <tr class="${c.is_disabled ? 'status-disabled' : ''}">
+                                <td><div style="font-weight:700">${c.name}</div><div style="font-size:11px; opacity:0.6">${c.url}</div></td>
+                                <td><span class="badge badge-blue">${c.group_name}</span></td>
+                                <td><div style="display:flex; flex-wrap:wrap; gap:4px">${(c.tags || []).map(t => `<span class="tag-badge">${t}</span>`).join('')}</div></td>
+                                <td>
+                                    <div style="display:flex; gap:6px">
+                                        <button class="btn btn-blue btn-xs" onclick="CaseArchive.run('${c.id}')" title="Run Now"><i data-lucide="play"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewSource('${c.id}')" title="View Python Source"><i data-lucide="code"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.loadToCanvas('${c.id}')" title="Edit Logic"><i data-lucide="edit-3"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.toggleStatus('${c.id}')" title="${c.is_disabled ? 'Enable' : 'Disable'}"><i data-lucide="${c.is_disabled ? 'eye' : 'eye-off'}"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewReports('${c.id}')" title="Execution Reports"><i data-lucide="file-text"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewHistory('${c.id}')" title="Audit History"><i data-lucide="history"></i></button>
+                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.editTags('${c.id}')" title="Tags"><i data-lucide="tag"></i></button>
+                                        <button class="btn btn-outline btn-xs btn-danger" onclick="CaseArchive.deleteCase('${c.id}')" title="Delete"><i data-lucide="trash-2"></i></button>
+                                    </div>
+                                </td>
+                            </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:40px; color:var(--text-muted)">No test cases yet.</td></tr>'}
+                    </tbody>
+                </table>
+            </div>`;
+>>>>>>> 73d0e37 (v3.1: commit before the merge)
         this.loadFilterOptions();
         lucide.createIcons({ props: { query: '#library-main-content' } });
     },
@@ -2031,6 +2072,7 @@ const CaseArchive = {
                         <div class="header-title-box"><h2>Assembly Canvas</h2></div>
                         <div class="assembly-actions">
                             <button class="btn btn-outline btn-sm" onclick="window.CaseArchive.clearCanvas()">Clear</button>
+                            <button class="btn btn-outline btn-sm" onclick="window.CaseArchive.previewCode()"><i data-lucide="code"></i> Preview Code</button>
                             <button class="btn btn-blue btn-sm" onclick="window.CaseArchive.saveCanvas()"><i data-lucide="save"></i> Save to Library</button>
                         </div>
                     </div>
@@ -2124,11 +2166,22 @@ const CaseArchive = {
         const selectedProject = this.filters.project;
 
         if (State.browserTab === 'test') {
-            const basic = (State.registry || []).filter(b => (b.name||"").toLowerCase().includes(q)).map(b => `
-                <div class="comp-item" onclick="CaseArchive.addBlockToCanvas('${b.name}')">
-                    <div class="comp-name">${b.name}</div>
-                    <div class="comp-tags">${(b.tags || []).map(t => `<span class="tag-badge min">${t}</span>`).join('')}</div>
-                </div>`);
+            const basic = (State.registry || []).filter(b => (b.name||"").toLowerCase().includes(q)).map(b => {
+                const isCode = b.source === 'code';
+                return `
+                <div class="comp-item ${isCode ? 'standard' : 'custom'}" onclick="CaseArchive.addBlockToCanvas('${b.name}')">
+                    <div class="comp-name">
+                        <i data-lucide="${isCode ? 'package' : 'database'}" style="width:12px; height:12px; margin-right:4px; color:${isCode ? 'var(--primary)' : '#f39c12'}"></i>
+                        ${b.name}
+                    </div>
+                    <div class="comp-tags">
+                        <span class="tag-badge min" style="background:${isCode ? 'rgba(0,123,255,0.1)' : 'rgba(243,156,18,0.1)'}; color:${isCode ? 'var(--primary)' : '#f39c12'}">
+                            ${isCode ? 'Standard' : 'Custom'}
+                        </span>
+                        ${(b.tags || []).filter(t => t !== 'SYSTEM').map(t => `<span class="tag-badge min">${t}</span>`).join('')}
+                    </div>
+                </div>`;
+            });
             
             const meta = (State.metaCases || []).filter(c => {
                 const matchSearch = c.name.toLowerCase().includes(q);
@@ -2264,10 +2317,11 @@ const CaseArchive = {
         State.editingCaseId = id;
         const steps = JSON.parse(c.steps_json);
         let activeTab = 'steps'; // 'steps' or 'code'
+        let pythonSource = '';
         
         const history = await (await Auth.fetch(`/cases/${id}/history`)).json();
 
-        const renderEditorUI = () => {
+        const renderEditorUI = async () => {
             const container = document.getElementById('logic-editor-content');
             if (activeTab === 'steps') {
                 container.innerHTML = `
@@ -2290,15 +2344,12 @@ const CaseArchive = {
                             </div>`).join('')}
                     </div>`;
             } else {
-                // Generate Pytest Code Preview
-                let code = `import pytest\nfrom playwright.sync_api import Page\n\n@pytest.mark.automation\ndef test_${c.id}(page: Page):\n    # Setup Viewport\n    page.set_viewport_size({"width": 1920, "height": 1080})\n\n    # Goal: ${c.goal}\n    # Target: ${c.url}\n\n`;
-                steps.forEach(s => {
-                    const act = s.action || s.action_name || "unknown";
-                    code += `    # Step: ${act}\n`;
-                    if(act.includes('login')) code += `    page.goto("${c.url}")\n    page.fill('input[name="user"]', "${(s.params||{}).username || ''}")\n    page.fill('input[name="pass"]', "${(s.params||{}).password || ''}")\n    page.click('button[type="submit"]')\n`;
-                    else code += `    # Execute block: ${act}(${JSON.stringify(s.params || {})})\n    # self.registry.execute("${act}", driver, **params)\n`;
-                });
-                container.innerHTML = `<div class="code-preview-area">${code}</div>`;
+                if (!pythonSource) {
+                    container.innerHTML = `<div class="code-preview-area"><div class="loading-spinner"></div> Loading real source...</div>`;
+                    const res = await (await Auth.fetch(`/cases/${id}/source`)).json();
+                    pythonSource = res.source;
+                }
+                container.innerHTML = `<div class="code-preview-area">${pythonSource}</div>`;
             }
         };
 
@@ -2345,7 +2396,7 @@ const CaseArchive = {
             renderEditorUI();
         };
         
-        CaseArchive.updateEditorParam = (idx, key, val) => { steps[idx].params[key] = val; };
+        CaseArchive.updateEditorParam = (idx, key, val) => { steps[idx].params[key] = val; pythonSource = ''; /* invalidate */ };
         
         CaseArchive.saveEditorChanges = async (cid, sJson) => {
             const payload = { steps_json: JSON.stringify(steps) };
@@ -2355,6 +2406,30 @@ const CaseArchive = {
 
         renderEditorUI();
         lucide.createIcons({ props: { query: '.large-editor' } });
+    },
+
+    async viewSource(id) {
+        const c = State.testCases.find(x => x.id === id);
+        const res = await (await Auth.fetch(`/cases/${id}/source`)).json();
+        const modalHtml = `
+            <div class="card" style="width:800px; max-height:80vh; display:flex; flex-direction:column">
+                <div class="editor-header">
+                    <div style="display:flex; align-items:center; gap:12px">
+                        <i data-lucide="code" style="color:var(--primary)"></i>
+                        <h2 style="margin:0">Python Source: ${c ? c.name : id}</h2>
+                    </div>
+                    <button class="btn btn-icon-only" onclick="UI.closeModal()"><i data-lucide="x"></i></button>
+                </div>
+                <div style="flex:1; overflow:auto; background:#1a1a1a; padding:20px; color:#d4d4d4; font-family:monospace; font-size:13px; white-space:pre">
+${res.source}
+                </div>
+                <div class="editor-footer">
+                    <button class="btn btn-outline" onclick="UI.closeModal()">Close</button>
+                    <button class="btn btn-blue" onclick="UI.copyToClipboard(\`${res.source.replace(/`/g, '\\`').replace(/\$/g, '\\$')}\`)">Copy to Clipboard</button>
+                </div>
+            </div>`;
+        UI.modal(modalHtml);
+        lucide.createIcons();
     },
 
     async loadToCanvas(id) {
@@ -2686,6 +2761,45 @@ const CaseArchive = {
         }
     },
 
+    async previewCode() {
+        if (!State.composedSteps.length) { UI.toast('Canvas is empty', 'warning'); return; }
+        
+        UI.toast('Generating preview...', 'info');
+        try {
+            // We use a temporary "virtual" case to get the source
+            const res = await Auth.fetch('/compiler/preview', {
+                method: 'POST',
+                body: JSON.stringify({
+                    name: "Unsaved Preview",
+                    url: "http://10.160.13.190",
+                    steps: State.composedSteps
+                })
+            });
+            const { source } = await res.json();
+            
+            const modalHtml = `
+                <div class="card" style="width:800px; max-height:80vh; display:flex; flex-direction:column">
+                    <div class="editor-header">
+                        <div style="display:flex; align-items:center; gap:12px">
+                            <i data-lucide="code" style="color:var(--primary)"></i>
+                            <h2 style="margin:0">Live Python Preview</h2>
+                        </div>
+                        <button class="btn btn-icon-only" onclick="UI.closeModal()"><i data-lucide="x"></i></button>
+                    </div>
+                    <div style="flex:1; overflow:auto; background:#1a1a1a; padding:20px; color:#d4d4d4; font-family:monospace; font-size:13px; white-space:pre">
+${source}
+                    </div>
+                    <div class="editor-footer">
+                        <button class="btn btn-outline" onclick="UI.closeModal()">Close</button>
+                        <button class="btn btn-blue" onclick="UI.copyToClipboard(\`${source.replace(/`/g, '\\`').replace(/\$/g, '\\$')}\`)">Copy to Clipboard</button>
+                    </div>
+                </div>`;
+            UI.modal(modalHtml);
+            lucide.createIcons();
+        } catch (e) {
+            UI.toast('Failed to generate preview', 'error');
+        }
+    },
     async saveCanvas() {
         const projects = await (await Auth.fetch('/projects')).json();
         const isEditing = !!State.editingCaseId;
@@ -2776,10 +2890,12 @@ const CaseArchive = {
 
     async run(id) {
         UI.toast('Starting execution...', 'info');
-        const res = await Auth.fetch(`/tasks/execute-case/${id}`, { method: 'POST' });
+        const res = await Auth.fetch(`/test-cases/execute-case/${id}`, { method: 'POST' });
         const data = await res.json();
-        if (data.task_id) {
-            State.taskId = data.task_id; State.stage = 3; MissionView.render(); MissionLogic.connectWebSocket(data.task_id);
+        if (data.run_id) {
+            UI.toast(`Executor run ${data.run_id} started`, 'success');
+            CaseArchive.switchTab('tab-test-runs');
+            TestRunsTab.load();
         }
     },
     async export(id) { UI.toast('Generating Playwright script...', 'info'); }

@@ -29,7 +29,14 @@ RUN apt-get update && apt-get install -y \
     ffmpeg \
     android-sdk-platform-tools-common \
     adb \
+    default-jre-headless \
     && rm -rf /var/lib/apt/lists/*
+
+# Install Allure CLI
+RUN curl -o allure-2.29.0.tgz -L https://github.com/allure-framework/allure2/releases/download/2.29.0/allure-2.29.0.tgz \
+    && tar -zxvf allure-2.29.0.tgz -C /opt/ \
+    && ln -s /opt/allure-2.29.0/bin/allure /usr/bin/allure \
+    && rm allure-2.29.0.tgz
 
 # Install Node.js
 RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \

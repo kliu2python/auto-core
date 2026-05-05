@@ -53,12 +53,35 @@ const Runners = {
         if (!el) return;
         this._stopMockTimers();
         this.step = 1;
-        this.selectedCaseId = null;
-        this.searchQuery = '';
-        this.tagFilter = '';
         this.runStatus = 'idle';
         this._mockPct = 0;
         this._mockLogIdx = 0;
+
+        // Check for rerun from history
+        if (window.RERUN_CASE_ID) {
+            this.selectedCaseId = window.RERUN_CASE_ID;
+            window.RERUN_CASE_ID = null;
+            // We need to fetch test cases first to find the project
+            try {
+                const res = await Auth.fetch('/cases');
+                const all = await res.json();
+                const c = all.find(x => x.id === this.selectedCaseId);
+                if (c) {
+                    this.config.projectId = c.group_id;
+                    this.config.projectName = c.group_name;
+                    this.config.type = c.platform === 'web' ? 'web' : 'mobile';
+                    this.config.url = c.url;
+                    this.testCases = all.filter(x => x.group_name === c.group_name);
+                    this.step = 2; // Go straight to step 2
+                }
+            } catch (e) {
+                console.error("Failed to load rerun case", e);
+            }
+        } else {
+            this.selectedCaseId = null;
+            this.searchQuery = '';
+            this.tagFilter = '';
+        }
         this.render();
     },
 
@@ -421,21 +444,123 @@ const Runners = {
         this.render();
     },
 
-    _startRun() {
+    async _startRun() {
         if (!this.selectedCaseId) { UI.toast('Please select a test case', 'warning'); return; }
-        this.step = 3;
-        this.runStatus = 'running';
-        this._mockPct = 0;
-        this._mockLogIdx = 0;
-        this._mockStartTime = Date.now();
-        this.render();
-        this._startMockProgress();
+        
+        try {
+            const res = await Auth.fetch(`/test-cases/execute-case/${this.selectedCaseId}`, { 
+                method: 'POST',
+                body: JSON.stringify({
+                    url: this.config.url
+                })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.run_id) throw new Error(data.detail || 'Failed to dispatch test run');
+            this.taskId = data.run_id;
 
-        // MOCK: POC simulates execution only; keep the real backend call disabled.
-        // Auth.fetch(`/tasks/execute-case/${this.selectedCaseId}`, { method: 'POST', skipToast: true })
-        //     .then(r => r.json())
-        //     .then(d => { this.taskId = d.task_id; })
-        //     .catch(() => {});
+            this.step = 3;
+            this.runStatus = 'running';
+            this._mockPct = 0;
+            this._mockLogIdx = 0;
+            this._mockStartTime = Date.now();
+            this.render();
+            
+            this._connectRealProgress(this.taskId);
+            
+        } catch (e) {
+            UI.toast('Failed to start test execution', 'error');
+        }
+    },
+
+    _connectRealProgress(taskId) {
+        this._mockProgressTimer = setInterval(() => {
+            if (this._mockStartTime) {
+                const s = Math.floor((Date.now() - this._mockStartTime) / 1000);
+                const elapsed = document.getElementById('run-elapsed');
+                if (elapsed) elapsed.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+            }
+        }, 1000);
+        
+        this._statusPollTimer = setInterval(async () => {
+            try {
+                const res = await Auth.fetch(`/test-runs/${taskId}`);
+                const run = await res.json();
+                if (run.status === 'running' || run.status === 'pending') {
+                    this._mockPct = Math.min(95, this._mockPct + 3);
+                    this._updateUIProgress();
+                } else if (run.status === 'completed') {
+                    this._mockPct = 100;
+                    this._updateUIProgress();
+                    this.reportUrl = run.report_url;
+                    this._completeRun(true);
+                } else if (run.status === 'failed') {
+                    this.reportUrl = run.report_url;
+                    this._completeRun(false, run.failure_reason || 'Execution failed');
+                }
+            } catch (e) {
+                this._appendLog('> Waiting for executor status...', 'info');
+            }
+        }, 2000);
+    },
+
+    _updateUIProgress() {
+        const pct = Math.round(this._mockPct);
+        const fill = document.getElementById('run-progress-fill');
+        const pctEl = document.getElementById('run-pct');
+        const statusText = document.getElementById('run-status-text');
+
+        if (fill) fill.style.width = this._mockPct + '%';
+        if (pctEl) pctEl.textContent = pct + '%';
+        if (statusText) statusText.textContent = pct < 100 ? 'Running Official Test...' : 'Generating Allure Report...';
+    },
+
+    _completeRun(success, error) {
+        this._stopMockTimers();
+        this.runStatus = success ? 'passed' : 'failed';
+
+        const fill = document.getElementById('run-progress-fill');
+        if (fill) { 
+            fill.style.width = '100%'; 
+            fill.classList.add(success ? 'done' : 'failed'); 
+        }
+
+        const statusText = document.getElementById('run-status-text');
+        if (statusText) statusText.textContent = success ? 'Completed successfully' : 'Failed';
+
+        const badge = document.getElementById('run-status-badge');
+        if (badge) badge.innerHTML = this._statusBadgeHTML(this.runStatus);
+
+        const cursor = document.getElementById('runner-log-cursor');
+        if (cursor) cursor.remove();
+
+        if (success) {
+            this._appendLog('> ✓ All steps passed — Allure report generated', 'success');
+            this._appendLog('> Click "Run Another" or check History to view the full report.', 'success');
+        } else {
+            this._appendLog(`> ✗ Run failed: ${error}`, 'error');
+        }
+
+        const anotherBtn = document.getElementById('run-another-btn');
+        if (anotherBtn) { anotherBtn.disabled = false; anotherBtn.style.opacity = '1'; anotherBtn.style.cursor = 'pointer'; }
+
+        if (success && !document.getElementById('view-allure-btn')) {
+            const footer = document.getElementById('run-footer');
+            const reportBtn = document.createElement('button');
+            reportBtn.className = 'btn btn-blue';
+            reportBtn.id = 'view-allure-btn';
+            reportBtn.innerHTML = '<i data-lucide="external-link" style="width:14px;height:14px"></i>&nbsp;View Allure Report';
+            reportBtn.onclick = () => {
+                Auth.fetch(`/test-runs/${this.taskId}`).then(r => r.json()).then(t => {
+                    if (t.report_url) window.open(t.report_url, '_blank');
+                    else UI.toast('Report URL not found yet', 'warning');
+                });
+            };
+            footer.appendChild(reportBtn);
+            lucide.createIcons({ props: { query: '#run-footer' } });
+        }
+
+        const stopBtn = document.getElementById('run-stop-btn');
+        if (stopBtn) stopBtn.remove();
     },
 
     // ── Event handlers ───────────────────────────────────────
@@ -484,69 +609,6 @@ const Runners = {
         }
     },
 
-    // ── MOCK: progress & log simulation ─────────────────────
-    _startMockProgress() {
-        const tickMs = 100;
-        const totalTicks = MOCK_RUN_DURATION_MS / tickMs;
-
-        this._mockProgressTimer = setInterval(() => {
-            this._mockPct = Math.min(100, this._mockPct + (100 / totalTicks));
-            const pct = Math.round(this._mockPct);
-
-            const fill = document.getElementById('run-progress-fill');
-            const pctEl = document.getElementById('run-pct');
-            const elapsed = document.getElementById('run-elapsed');
-            const statusText = document.getElementById('run-status-text');
-
-            if (fill) fill.style.width = this._mockPct + '%';
-            if (pctEl) pctEl.textContent = pct + '%';
-            if (statusText) statusText.textContent = pct < 100 ? 'Running...' : 'Completing...';
-            if (elapsed && this._mockStartTime) {
-                const s = Math.floor((Date.now() - this._mockStartTime) / 1000);
-                elapsed.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-            }
-
-            if (this._mockPct >= 100) {
-                clearInterval(this._mockProgressTimer);
-                this._completeMockRun();
-            }
-        }, tickMs);
-
-        this._mockLogTimer = setInterval(() => {
-            if (this._mockLogIdx >= MOCK_LOG_LINES.length) {
-                clearInterval(this._mockLogTimer);
-                return;
-            }
-            this._appendLog(MOCK_LOG_LINES[this._mockLogIdx]);
-            this._mockLogIdx++;
-        }, MOCK_LOG_INTERVAL_MS);
-    },
-
-    _completeMockRun() {
-        clearInterval(this._mockLogTimer);
-        this.runStatus = 'passed';
-
-        const fill = document.getElementById('run-progress-fill');
-        if (fill) { fill.style.width = '100%'; fill.classList.add('done'); }
-
-        const statusText = document.getElementById('run-status-text');
-        if (statusText) statusText.textContent = 'Completed successfully';
-
-        const badge = document.getElementById('run-status-badge');
-        if (badge) badge.innerHTML = this._statusBadgeHTML('passed');
-
-        const cursor = document.getElementById('runner-log-cursor');
-        if (cursor) cursor.remove();
-
-        this._appendLog('> ✓ All steps passed — run complete', 'success');
-
-        const anotherBtn = document.getElementById('run-another-btn');
-        if (anotherBtn) { anotherBtn.disabled = false; anotherBtn.style.opacity = '1'; anotherBtn.style.cursor = 'pointer'; }
-
-        const stopBtn = document.getElementById('run-stop-btn');
-        if (stopBtn) stopBtn.remove();
-    },
-
     _stopRun() {
         this._stopMockTimers();
         this.runStatus = 'failed';
@@ -584,6 +646,7 @@ const Runners = {
 
     _stopMockTimers() {
         if (this._mockProgressTimer) { clearInterval(this._mockProgressTimer); this._mockProgressTimer = null; }
+        if (this._statusPollTimer) { clearInterval(this._statusPollTimer); this._statusPollTimer = null; }
         if (this._mockLogTimer) { clearInterval(this._mockLogTimer); this._mockLogTimer = null; }
     },
 

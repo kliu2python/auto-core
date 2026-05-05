@@ -81,7 +81,7 @@ class Task(Base):
     credential_id = Column(Integer, ForeignKey("credentials.id"), nullable=True)
     config_map_id = Column(Integer, ForeignKey("config_maps.id"), nullable=True)
     case_id = Column(String, ForeignKey("composed_test_cases.id"), nullable=True)
-    external_id = Column(String, nullable=True) # Jenkins build number or other external ref
+    external_id = Column(String, nullable=True) # Optional external executor reference
     
     creator = relationship("User", back_populates="tasks")
     group = relationship("Group", back_populates="tasks")
@@ -140,6 +140,27 @@ class ScriptRun(Base):
     finished_at = Column(DateTime, nullable=True)
     user_id = Column(Integer, ForeignKey("users.id"))
     user = relationship("User")
+
+class TestCaseRun(Base):
+    __tablename__ = "test_case_runs"
+    id = Column(String, primary_key=True) # run_xxxx
+    case_id = Column(String, ForeignKey("composed_test_cases.id"))
+    url = Column(String)
+    status = Column(String, default="pending") # pending, running, completed, failed
+    report_url = Column(String, nullable=True)
+    failure_reason = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    
+    creator_id = Column(Integer, ForeignKey("users.id"))
+    group_id = Column(Integer, ForeignKey("groups.id"))
+    credential_id = Column(Integer, ForeignKey("credentials.id"), nullable=True)
+    
+    creator = relationship("User")
+    group = relationship("Group")
+    case = relationship("ComposedTestCase")
+    credential = relationship("Credential")
 
 class MetaTestCase(Base):
     __tablename__ = "meta_test_cases"

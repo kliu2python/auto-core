@@ -6,11 +6,15 @@ from .base import AgentState
 
 class Planner:
     @staticmethod
-    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", platform: str = "web", credentials: Optional[dict] = None, history: Optional[List[Dict[str, str]]] = None, group_id: Optional[int] = None, config_map_id: Optional[int] = None) -> StrategicPlan:
+    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", platform: str = "web", platform_config: Optional[str] = None, credentials: Optional[dict] = None, history: Optional[List[Dict[str, str]]] = None, group_id: Optional[int] = None, config_map_id: Optional[int] = None) -> StrategicPlan:
         relevant_snippets = ""
         lego_registry = ""
         credentials_info = "None provided."
         config_map_info = "None provided."
+        platform_info = f"Platform: {platform}"
+        if platform_config:
+            platform_info += f"\nConfiguration: {platform_config}"
+        
         project_name = "General"
         
         if credentials:
@@ -95,7 +99,7 @@ class Planner:
         if history:
             messages.extend(history)
         
-        messages.append({"role": "user", "content": f"Platform: {platform}\nURL: {url}\nGOAL: {goal}\n\n{prompt}"})
+        messages.append({"role": "user", "content": f"{platform_info}\nURL: {url}\nGOAL: {goal}\n\n{prompt}"})
 
         response = client.beta.chat.completions.parse(
             model="fortiai180-multimodal",
