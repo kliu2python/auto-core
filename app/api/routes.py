@@ -204,9 +204,25 @@ def register(u: str = Body(...), p: str = Body(...), g_ids: list = Body([]), db:
     db.add(new_user); db.commit()
     return {"status": "success"}
 
+from fastapi import APIRouter, Depends, HTTPException, status, Body, WebSocket, WebSocketDisconnect, File, UploadFile, Form
+
 @router.post("/tasks")
-async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int = Body(...), platform: str = Body("web"), platform_config: Optional[str] = Body(None), credential_id: Optional[int] = Body(None), config_map_id: Optional[int] = Body(None), is_public: bool = Body(False), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    # Authorization Check: Ensure user belongs to the group OR is admin
+async def create_task(
+    url: str = Form(...), 
+    goal: str = Form(...), 
+    group_id: int = Form(...), 
+    platform: str = Form("web"), 
+    platform_config: Optional[str] = Form(None), 
+    credential_id: Optional[int] = Form(None), 
+    config_map_id: Optional[int] = Form(None), 
+    is_public: bool = Form(False), 
+    generation_mode: str = Form("fuzzy"),
+    enable_uiux: bool = Form(True),
+    app_file: Optional[UploadFile] = File(None),
+    db: Session = Depends(get_db), 
+    current_user: User = Depends(get_current_user)
+):
+    # Authorization Check
     user_group_ids = [g.id for g in current_user.groups]
     if current_user.role != "admin" and group_id not in user_group_ids:
         raise HTTPException(
@@ -220,13 +236,38 @@ async def create_task(url: str = Body(...), goal: str = Body(...), group_id: int
 
     # 1. Immediately create PENDING record
     task_id = f"task_{uuid.uuid4().hex[:8]}"
+    report_dir = REPORTS_DIR / task_id
+    report_dir.mkdir(parents=True, exist_ok=True)
+
+    # Handle file upload if present
+    final_platform_config = platform_config
+    if app_file and platform != "web":
+        file_ext = Path(app_file.filename).suffix
+        file_name = f"app{file_ext}"
+        save_path = report_dir / file_name
+        container_app_path = f"/app/reports/{task_id}/{file_name}"
+        
+        with open(save_path, "wb") as buffer:
+            shutil.copyfileobj(app_file.file, buffer)
+        
+        # Update platform_config with the CONTAINER file path
+        if platform_config:
+            try:
+                config_data = json.loads(platform_config)
+                config_data["local_app_path"] = container_app_path
+                if "capabilities" in config_data:
+                    config_data["capabilities"]["appium:app"] = container_app_path
+                final_platform_config = json.dumps(config_data)
+            except: pass
+
+    # 1. Immediately create PENDING record
     new_task = Task(
         id=task_id, 
         url=url, 
         goal=goal, 
         group_id=group_id, 
         platform=platform,
-        platform_config=platform_config,
+        platform_config=final_platform_config,
         credential_id=credential_id,
         config_map_id=config_map_id,
         creator_id=current_user.id,
@@ -252,22 +293,31 @@ async def list_projects(db: Session = Depends(get_db), current_user: User = Depe
     return [{"id": g.id, "name": g.name} for g in groups]
 
 @router.get("/tasks")
-async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def list_tasks(only_cases: bool = False, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    query = db.query(Task)
+    if only_cases:
+        query = query.filter(Task.case_id != None)
+    else:
+        # Hide official runner cases from the general Mission Control list
+        query = query.filter(Task.case_id == None)
+
     if current_user.role == "admin":
-        tasks = db.query(Task).all()
+        tasks = query.all()
     else:
         group_ids = [g.id for g in current_user.groups]
-        # Users see tasks they created OR tasks that are public AND in their group
-        tasks = db.query(Task).filter(
+        tasks = query.filter(
             or_(
                 Task.creator_id == current_user.id,
                 (Task.is_public == True) & (Task.group_id.in_(group_ids))
             )
         ).all()
+
     return [{
         "id": t.id,
         "mission": t.mission,
         "goal": t.goal,
+        "case_id": t.case_id,
+        "case_name": t.case.name if t.case else None,
         "status": t.status,
         "creator": t.creator.username if t.creator else "System",
         "group": t.group.name if t.group else "Global",
@@ -275,10 +325,10 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
         "created_at": t.created_at.isoformat(),
         "started_at": t.started_at.isoformat() if t.started_at else None,
         "finished_at": t.finished_at.isoformat() if t.finished_at else None,
+        "report_url": t.report_url,
         "is_public": t.is_public,
         "failure_reason": t.failure_reason
     } for t in tasks]
-
 @router.get("/tasks/{task_id}")
 async def get_task_detail(task_id: str, db: Session = Depends(get_db)):
     task = db.query(Task).filter(Task.id == task_id).first()
@@ -525,6 +575,8 @@ async def update_case(case_id: str, data: dict = Body(...), db: Session = Depend
     if summary:
         db.add(TestCaseHistory(case_id=case_id, user_id=current_user.id, change_summary="; ".join(summary)))
     db.commit()
+    # Update official script for Allure support
+    generate_case_script(case, db)
     return {"status": "success"}
 
 @router.patch("/cases/{case_id}/toggle-status")
@@ -550,9 +602,8 @@ async def get_case_history(case_id: str, db: Session = Depends(get_db)):
 
 @router.get("/cases/{case_id}/runs")
 async def get_case_runs(case_id: str, db: Session = Depends(get_db)):
-    case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
-    tasks = db.query(Task).filter(Task.plan == case.steps_json).order_by(Task.created_at.desc()).limit(20).all()
-    return [{"task_id": t.id, "status": t.status, "created_at": t.created_at.isoformat()} for t in tasks]
+    tasks = db.query(Task).filter(Task.case_id == case_id).order_by(Task.created_at.desc()).limit(20).all()
+    return [{"task_id": t.id, "status": t.status, "created_at": t.created_at.isoformat(), "report_url": t.report_url} for t in tasks]
 
 class GenerateRequest(BaseModel):
     prompt: str
@@ -581,17 +632,9 @@ async def create_composed_case(name: str = Body(...), url: str = Body(...), grou
     case_id = f"case_{uuid.uuid4().hex[:8]}"
     new_case = ComposedTestCase(id=case_id, name=name, url=url, goal=goal, group_id=group_id, platform=platform, platform_config=platform_config, enable_uiux=enable_uiux, language=language, steps_json=steps_json, creator_id=current_user.id)
     db.add(new_case); db.commit()
+    # Generate official script for Allure support
+    generate_case_script(new_case, db)
     return {"status": "success", "id": case_id}
-
-@router.post("/tasks/execute-case/{case_id}")
-async def execute_case(case_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
-    if not case: raise HTTPException(status_code=404)
-    task_id = f"task_{uuid.uuid4().hex[:8]}"
-    new_task = Task(id=task_id, url=case.url, goal=case.goal, status="pending", plan=case.steps_json, platform=case.platform, platform_config=case.platform_config, enable_uiux=case.enable_uiux, language=case.language, creator_id=current_user.id, group_id=case.group_id)
-    db.add(new_task); db.commit()
-    execute_automation_task.delay(task_id)
-    return {"status": "success", "task_id": task_id}
 
 @router.delete("/scripts/{script_id}")
 async def delete_script(script_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -647,7 +690,14 @@ async def save_task_as_case(task_id: str, data: dict = Body(...), db: Session = 
     db.add(TestCaseHistory(case_id=case_id, user_id=current_user.id, change_summary=f"Mission achieved and registered from Task {task_id}"))
 
     db.commit()
-    return {"status": "success", "case_id": case_id}    
+
+    # 4. Generate the official script for this case
+    script_id = case_id
+    base_dir = SCRIPTS_DIR / f"group_{task.group_id}" / "shared"
+    case_dir = base_dir / script_id
+    base_dir.mkdir(parents=True, exist_ok=True)
+    case_dir.mkdir(parents=True, exist_ok=True)
+
     case_name = data.get("name", f"Archived Case {task_id}")
     steps = data.get("steps", [])
     
@@ -657,12 +707,10 @@ async def save_task_as_case(task_id: str, data: dict = Body(...), db: Session = 
         step_data = {
             "step_number": i + 1,
             "description": s["description"],
-            "action": s.get("action", "click"), # We need to pass this from frontend
+            "action": s.get("action", "click"),
             "element_name": s.get("element_name"),
             "expected_result": "Success"
         }
-        # If this step has a crop, copy it to the case folder
-        # step_num here refers to the original global counter in the report
         orig_step_num = s.get("step_num")
         if orig_step_num is not None:
             src_crop = REPORTS_DIR / task_id / "elements" / f"step_{orig_step_num}_crop.png"
@@ -692,6 +740,7 @@ async def save_task_as_case(task_id: str, data: dict = Body(...), db: Session = 
 import cv2
 import numpy as np
 import time
+import allure
 from playwright.sync_api import sync_playwright
 
 class VisualRunner:
@@ -703,10 +752,13 @@ class VisualRunner:
         img_path = os.path.join(self.assets_dir, img_name)
         if not os.path.exists(img_path): 
             print(f"  [Error] Asset not found: {{img_name}}")
+            allure.attach(f"Asset not found: {{img_name}}", name="Error", attachment_type=allure.attachment_type.TEXT)
             return False
         
         # Take screenshot and find template
         screen_bytes = self.page.screenshot()
+        allure.attach(screen_bytes, name=f"Before {{action}} on {{img_name}}", attachment_type=allure.attachment_type.PNG)
+        
         nparray = np.frombuffer(screen_bytes, np.uint8)
         screen_img = cv2.imdecode(nparray, cv2.IMREAD_COLOR)
         template = cv2.imread(img_path, cv2.IMREAD_COLOR)
@@ -721,11 +773,19 @@ class VisualRunner:
             self.page.mouse.click(cx, cy)
             if action == "input" and text:
                 self.page.keyboard.type(text)
+            
+            # Post-action screenshot
+            time.sleep(0.5)
+            post_bytes = self.page.screenshot()
+            allure.attach(post_bytes, name=f"After {{action}} on {{img_name}}", attachment_type=allure.attachment_type.PNG)
             return True
+        
         print(f"  [Miss] No match found. Best confidence: {{max_val:.2f}}")
+        allure.attach(f"No match found for {{img_name}}. Best confidence: {{max_val:.2f}}", name="Failure Detail", attachment_type=allure.attachment_type.TEXT)
         return False
 
-def run_case():
+@allure.title("{case_name}")
+def test_run_case():
     assets = os.path.abspath("{script_id}")
     print(f"--- Starting Case: {case_name} ---")
     with sync_playwright() as p:
@@ -735,22 +795,22 @@ def run_case():
         runner = VisualRunner(page, assets)
 """
     for i, s in enumerate(refined_steps):
-        py_content += f"        print('\\nStep {i+1}: {s['description']}')\n"
+        desc = s['description'].replace("'", "\\'")
+        py_content += f"        with allure.step('{desc}'):\n"
+        py_content += f"            print('\\nStep {i+1}: {desc}')\n"
         if "crop_image" in s:
-            py_content += f"        success = runner.find_and_act('{s['crop_image']}', action='{s.get('action','click')}')\n"
-            py_content += f"        if not success: print('  [Warning] Step failed to find visual target.')\n"
+            py_content += f"            success = runner.find_and_act('{s['crop_image']}', action='{s.get('action','click')}')\n"
+            py_content += f"            if not success: print('  [Warning] Step failed to find visual target.')\n"
         else:
-            # Handle non-visual steps if any
             if "wait" in s['description'].lower():
-                py_content += "        time.sleep(5)\n"
-                py_content += "        print('  [Wait] Finished 5s delay.')\n"
+                py_content += "            time.sleep(5)\n"
+                py_content += "            print('  [Wait] Finished 5s delay.')\n"
+        py_content += "            page.wait_for_timeout(1000)\n"
             
-        py_content += "        page.wait_for_timeout(1000)\n"
-            
-    py_content += "\n        print('\\n--- Case Execution Finished ---')\n        browser.close()\n\nif __name__ == '__main__':\n    run_case()"
+    py_content += "\n        print('\\n--- Case Execution Finished ---')\n        browser.close()\n\nif __name__ == '__main__':\n    import pytest\n    pytest.main([__file__, '--alluredir=./allure-results'])"
     (base_dir / f"{script_id}.py").write_text(py_content, encoding="utf-8")
     
-    return {"status": "success", "script_id": script_id}
+    return {"status": "success", "case_id": case_id}
 
 @router.post("/tasks/{task_id}/steps/{step_num}/save_material")
 async def save_step_material(task_id: str, step_num: str, name: str = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -785,6 +845,33 @@ async def delete_task(task_id: str, db: Session = Depends(get_db), current_user:
     if task_dir.exists() and task_dir.is_dir():
         shutil.rmtree(task_dir)
         
+    return {"status": "success"}
+
+@router.delete("/history/case/{case_id}")
+async def delete_case_history(case_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Check if case exists if not legacy
+    if case_id != "legacy":
+        case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
+        if not case: raise HTTPException(status_code=404, detail="Test case not found")
+        
+    # Get all tasks for this case
+    if case_id == "legacy":
+        tasks = db.query(Task).filter(Task.case_id == None).all()
+    else:
+        tasks = db.query(Task).filter(Task.case_id == case_id).all()
+        
+    for task in tasks:
+        # Permission check: Only owner or admin can delete
+        if task.creator_id != current_user.id and current_user.role != "admin":
+            continue # Skip tasks user doesn't own
+            
+        db.delete(task)
+        # Cleanup reports
+        task_dir = REPORTS_DIR / task.id
+        if task_dir.exists() and task_dir.is_dir():
+            shutil.rmtree(task_dir)
+            
+    db.commit()
     return {"status": "success"}
 
 import httpx
@@ -845,6 +932,263 @@ async def replan_task(task_id: str, request: Request, db: Session = Depends(get_
         # Still return success since DB update worked
 
     return {"status": "replan_dispatched"}
+
+def generate_case_script(case: ComposedTestCase, db: Session):
+    """Generates an official Python script for a test case to enable Allure reporting."""
+    script_id = case.id
+    base_dir = SCRIPTS_DIR / f"group_{case.group_id}" / "shared"
+    case_dir = base_dir / script_id
+    base_dir.mkdir(parents=True, exist_ok=True)
+    case_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        steps = json.loads(case.steps_json)
+        if not isinstance(steps, list):
+            if isinstance(steps, dict) and "steps" in steps:
+                steps = steps["steps"]
+            else:
+                steps = []
+    except:
+        steps = []
+
+    case_name = case.name or f"Test Case {case.id}"
+    base_url = case.url or "https://auto-core.qa.fortinet-us.com" # Fallback if empty
+    
+    # 1. Generate conftest.py with a 'config' fixture
+    # This fixture reads from the local {script_id}.json metadata
+    conftest_content = f"""import pytest
+import json
+import os
+
+@pytest.fixture
+def config():
+    config_path = os.path.join(os.path.dirname(__file__), "{script_id}.json")
+    if os.path.exists(config_path):
+        with open(config_path, "r") as f:
+            return json.load(f)
+    return {{}}
+"""
+    (case_dir / "conftest.py").write_text(conftest_content, encoding="utf-8")
+
+    # 2. Generate Python Script (Lego/Mixed Mode)
+    py_content = f"""import os
+import cv2
+import numpy as np
+import time
+import allure
+import json
+import asyncio
+import pytest
+from playwright.sync_api import sync_playwright
+from app.engine.soar.core.driver.playwright_driver import PlaywrightDriver
+from app.engine.soar.registry import registry
+
+class CaseRunner:
+    def __init__(self, page, assets_dir):
+        self.page = page
+        self.assets_dir = assets_dir
+        self.driver = PlaywrightDriver("{case.id}") 
+        self.driver.page = page 
+        
+    def find_and_act(self, img_name, action="click", text=None):
+        img_path = os.path.join(self.assets_dir, img_name)
+        if not os.path.exists(img_path): 
+            allure.attach(f"Asset not found: {{img_name}}", name="Error", attachment_type=allure.attachment_type.TEXT)
+            return False
+        
+        screen_bytes = self.page.screenshot()
+        allure.attach(screen_bytes, name=f"Before {{action}} on {{img_name}}", attachment_type=allure.attachment_type.PNG)
+        
+        nparray = np.frombuffer(screen_bytes, np.uint8)
+        screen_img = cv2.imdecode(nparray, cv2.IMREAD_COLOR)
+        template = cv2.imread(img_path, cv2.IMREAD_COLOR)
+        
+        res = cv2.matchTemplate(screen_img, template, cv2.TM_CCOEFF_NORMED)
+        min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(res)
+        
+        if max_val > 0.8:
+            h, w = template.shape[:2]
+            cx, cy = max_loc[0] + w // 2, max_loc[1] + h // 2
+            self.page.mouse.click(cx, cy)
+            if action == "input" and text:
+                self.page.keyboard.type(text)
+            
+            time.sleep(0.5)
+            post_bytes = self.page.screenshot()
+            allure.attach(post_bytes, name=f"After {{action}} on {{img_name}}", attachment_type=allure.attachment_type.PNG)
+            return True
+        
+        allure.attach(f"No match found for {{img_name}}. Best confidence: {{max_val:.2f}}", name="Failure Detail", attachment_type=allure.attachment_type.TEXT)
+        return False
+
+@allure.title("{case_name}")
+def test_run_case(config):
+    # assets are in the same folder
+    assets = os.path.dirname(__file__)
+    target_url = config.get("url") or "{base_url}"
+    
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page(viewport={{"width": 1920, "height": 1080}})
+        page.goto(target_url)
+        runner = CaseRunner(page, assets)
+        
+        # Initialize driver for Lego blocks
+        runner.driver.credentials = config.get("credentials", {{}})
+"""
+    for i, s in enumerate(steps):
+        desc = s.get('description', s.get('thought', 'Step')).replace("'", "\\'")
+        py_content += f"        with allure.step('{desc}'):\n"
+        
+        action = s.get('action') or s.get('action_name')
+        params = s.get('params', {})
+        
+        if s.get('crop_image'):
+            py_content += f"            success = runner.find_and_act('{s['crop_image']}', action='{action or 'click'}')\n"
+            py_content += f"            if not success: pytest.fail('Failed to find visual target {s['crop_image']}')\n"
+        elif action:
+            py_content += f"            print('Executing Lego Block: {action}')\n"
+            py_content += f"            try:\n"
+            py_content += f"                loop = asyncio.get_event_loop()\n"
+            py_content += f"                loop.run_until_complete(registry.execute('{action}', runner.driver, **{params}))\n"
+            py_content += f"            except Exception as e: pytest.fail(f'Lego execution failed: {{e}}')\n"
+        
+        py_content += "            page.wait_for_timeout(1000)\n"
+            
+    py_content += "\n        browser.close()\n\nif __name__ == '__main__':\n    import pytest\n    pytest.main([__file__, '--alluredir=./allure-results'])"
+    (case_dir / f"test_{script_id}.py").write_text(py_content, encoding="utf-8")
+    
+    # Also save metadata/config in the case folder
+    case_data = {
+        "case_id": script_id,
+        "goal": case_name,
+        "url": base_url,
+        "group_id": case.group_id,
+        "plan": {"steps": steps},
+        "credentials": {}, # Placeholder
+        "created_at": datetime.utcnow().isoformat()
+    }
+    (case_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
+    
+    # Also keep a legacy JSON in the base shared folder if needed for backward compatibility
+    (base_dir / f"{script_id}.json").write_text(json.dumps(case_data, indent=2), encoding="utf-8")
+
+@router.post("/tasks/execute-case/{case_id}")
+async def execute_case(
+    case_id: str,
+    url: Optional[str] = Body(None),
+    credential_id: Optional[int] = Body(None),
+    config_map_id: Optional[int] = Body(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Test case not found")
+    
+    # Ensure script exists
+    generate_case_script(case, db)
+
+    task_id = f"task_{uuid.uuid4().hex[:8]}"
+    
+    # Use provided values or defaults from case
+    final_url = url or case.url
+    final_platform_config = case.platform_config
+    
+    # Normalize plan format: MissionLogic expects {"steps": [...]}
+    try:
+        steps = json.loads(case.steps_json)
+        if isinstance(steps, list):
+            task_plan = json.dumps({"steps": steps})
+        else:
+            task_plan = case.steps_json
+    except:
+        task_plan = case.steps_json
+
+    new_task = Task(
+        id=task_id,
+        url=final_url,
+        goal=case.goal,
+        case_id=case.id,
+        group_id=case.group_id,
+        platform=case.platform,
+        platform_config=final_platform_config,
+        credential_id=credential_id,
+        config_map_id=config_map_id,
+        creator_id=current_user.id,
+        status="running", # Start immediately
+        is_public=False,
+        generation_mode="precise",
+        enable_uiux=case.enable_uiux,
+        plan=task_plan,
+        started_at=datetime.utcnow()
+    )
+    db.add(new_task); db.commit()
+
+    execute_automation_task.delay(task_id)
+    
+    return {"status": "dispatched", "task_id": task_id}
+
+@router.get("/history/stats")
+async def get_history_stats(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    from sqlalchemy import func
+    from datetime import timedelta
+    
+    # Base query for tasks the user can see (Only Test Case runs)
+    if current_user.role == "admin":
+        base_query = db.query(Task).filter(Task.case_id != None)
+    else:
+        group_ids = [g.id for g in current_user.groups]
+        base_query = db.query(Task).filter(
+            Task.case_id != None,
+            or_(
+                Task.creator_id == current_user.id,
+                (Task.is_public == True) & (Task.group_id.in_(group_ids))
+            )
+        )
+
+    # 1. Status Counts
+    stats_query = db.query(Task.status, func.count(Task.id)).filter(Task.case_id != None)
+    if current_user.role != "admin":
+        group_ids = [g.id for g in current_user.groups]
+        stats_query = stats_query.filter(
+            or_(
+                Task.creator_id == current_user.id,
+                (Task.is_public == True) & (Task.group_id.in_(group_ids))
+            )
+        )
+    
+    stats = stats_query.group_by(Task.status).all()
+    status_counts = {s: count for s, count in stats}
+    total_runs = sum(status_counts.values())
+    
+    # 2. Success Rate (Completed + Achieved) / Total
+    success_count = status_counts.get("completed", 0) + status_counts.get("achieved", 0)
+    success_rate = (success_count / total_runs * 100) if total_runs > 0 else 0
+
+    # 3. Average Duration for completed tasks
+    # SQLite doesn't have a direct way to calculate duration in SQL easily with datetime strings,
+    # so we do it in Python for the last 100 tasks.
+    recent_completed = base_query.filter(Task.status.in_(["completed", "achieved"]), Task.finished_at != None, Task.started_at != None).order_by(Task.finished_at.desc()).limit(100).all()
+    
+    durations = []
+    for t in recent_completed:
+        if t.finished_at and t.started_at:
+            durations.append((t.finished_at - t.started_at).total_seconds())
+    
+    avg_duration = sum(durations) / len(durations) if durations else 0
+
+    # 4. Recent Trend (last 7 days)
+    seven_days_ago = datetime.utcnow() - timedelta(days=7)
+    trend_stats = base_query.filter(Task.created_at >= seven_days_ago).all()
+    
+    return {
+        "total_runs": total_runs,
+        "success_rate": round(success_rate, 1),
+        "avg_duration": round(avg_duration, 1),
+        "status_distribution": status_counts,
+        "failed_count": status_counts.get("failed", 0)
+    }
 
 @router.get("/health/ai-server")
 async def check_ai_server():
@@ -1066,6 +1410,8 @@ async def get_run_details(run_id: int, db: Session = Depends(get_db), current_us
         "id": run.id,
         "status": run.status,
         "logs": run.logs,
+        "report_url": run.report_url,
+        "script_name": run.script_name,
         "created_at": run.created_at.isoformat(),
         "finished_at": run.finished_at.isoformat() if run.finished_at else None
     }
@@ -1199,17 +1545,27 @@ async def task_websocket(websocket: WebSocket, task_id: str, token: str):
 
 # --- Admin Routes ---
 @router.get("/admin/users")
-async def admin_get_users(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    if current_user.role == "admin":
-        users = db.query(User).all()
-    else:
-        users = [current_user]
-    return [{"id": u.id, "username": u.username, "role": u.role, "groups": [{"id": g.id, "name": g.name} for g in u.groups]} for u in users]
+async def admin_get_users(page: int = 1, page_size: int = 10, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    if current_user.role != "admin":
+        return {"total": 1, "items": [{"id": current_user.id, "username": current_user.username, "role": current_user.role, "groups": [{"id": g.id, "name": g.name} for g in current_user.groups]}]}
+    
+    total = db.query(User).count()
+    users = db.query(User).offset((page - 1) * page_size).limit(page_size).all()
+    
+    return {
+        "total": total,
+        "items": [{"id": u.id, "username": u.username, "role": u.role, "groups": [{"id": g.id, "name": g.name} for g in u.groups]} for u in users]
+    }
 
 @router.get("/admin/groups/detail")
-async def admin_get_groups_detail(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def admin_get_groups_detail(page: int = 1, page_size: int = 10, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     check_admin(current_user)
-    return [{"id": g.id, "name": g.name, "users": [{"id": u.id, "username": u.username} for u in g.users]} for g in db.query(Group).all()]
+    total = db.query(Group).count()
+    groups = db.query(Group).offset((page - 1) * page_size).limit(page_size).all()
+    return {
+        "total": total,
+        "items": [{"id": g.id, "name": g.name, "users": [{"id": u.id, "username": u.username} for u in g.users]} for g in groups]
+    }
 
 @router.post("/admin/groups")
 async def admin_create_group(name: str = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -1223,15 +1579,18 @@ async def admin_delete_group(group_id: int, db: Session = Depends(get_db), curre
     return {"status": "success"}
 
 @router.get("/admin/tools")
-async def admin_list_tools(current_user: User = Depends(get_current_user)):
+async def admin_list_tools(page: int = 1, page_size: int = 10, current_user: User = Depends(get_current_user)):
     check_admin(current_user)
     # Mocking tool list based on existing tool files
-    return [
+    all_tools = [
         {"name": "agent_browser", "description": "Core automation tool using Playwright/Docker", "status": "active"},
         {"name": "otp_fetcher", "description": "IMAP-based verification code retrieval", "status": "active"},
         {"name": "rag_query", "description": "LlamaIndex hybrid search integration", "status": "active"},
         {"name": "deploy_to_vercel", "description": "Automated frontend deployment utility", "status": "experimental"}
     ]
+    total = len(all_tools)
+    items = all_tools[(page - 1) * page_size : page * page_size]
+    return {"total": total, "items": items}
 
 @router.post("/admin/groups/{group_id}/users/{user_id}")
 async def admin_add_to_group(group_id: int, user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -1247,6 +1606,15 @@ async def admin_remove_from_group(group_id: int, user_id: int, db: Session = Dep
         raise HTTPException(status_code=403, detail="Not authorized to modify this user")
     u, g = db.query(User).get(user_id), db.query(Group).get(group_id)
     if u and g in u.groups: u.groups.remove(g); db.commit()
+    return {"status": "success"}
+
+@router.delete("/admin/users/{user_id}")
+async def admin_delete_user(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    check_admin(current_user)
+    u = db.query(User).get(user_id)
+    if not u: raise HTTPException(status_code=404, detail="User not found")
+    if u.id == current_user.id: raise HTTPException(status_code=400, detail="Cannot delete yourself")
+    db.delete(u); db.commit()
     return {"status": "success"}
 
 @router.put("/admin/users/{user_id}/role")
@@ -1418,12 +1786,15 @@ async def delete_credential(cred_id: int, db: Session = Depends(get_db), current
     db.delete(cred); db.commit()
     return {"status": "success"}
 
+class PasswordResetRequest(BaseModel):
+    new_p: str
+
 @router.post("/admin/users/{user_id}/reset-password")
-async def admin_reset_password(user_id: int, new_p: str = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def admin_reset_password(user_id: int, req: PasswordResetRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     check_admin(current_user)
     u = db.query(User).get(user_id)
     if not u: raise HTTPException(status_code=404, detail="User not found")
-    u.hashed_password = get_password_hash(new_p)
+    u.hashed_password = get_password_hash(req.new_p)
     db.commit()
     return {"status": "success"}
 
@@ -1439,6 +1810,51 @@ async def admin_group_assets(group_id: int, db: Session = Depends(get_db), curre
                 mf = f.with_suffix(".json")
                 if mf.exists(): m = json.loads(mf.read_text()); mats.append({"name": m["name"], "scope": sc, "url": f"/library/group_{group_id}/{sc}/{f.name}"})
     return {"materials": mats, "scripts": scrs} # Simplified
+
+# --- Mobile Apps (Pre-defined) ---
+@router.get("/mobile/apps")
+async def list_mobile_apps(page: int = 1, page_size: int = 10, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    from app.core.database import MobileApp
+    total = db.query(MobileApp).count()
+    apps = db.query(MobileApp).offset((page - 1) * page_size).limit(page_size).all()
+    return {
+        "total": total,
+        "items": [{
+            "id": a.id, "name": a.name, "package_id": a.package_id, "platform": a.platform
+        } for a in apps]
+    }
+
+@router.post("/mobile/apps")
+async def upsert_mobile_app(
+    id: Optional[int] = Body(None),
+    name: str = Body(...), 
+    package_id: str = Body(...), 
+    platform: str = Body(...), 
+    db: Session = Depends(get_db), 
+    current_user: User = Depends(get_current_user)
+):
+    check_admin(current_user)
+    from app.core.database import MobileApp
+    if id:
+        app = db.query(MobileApp).get(id)
+        if not app: raise HTTPException(status_code=404, detail="App not found")
+        app.name = name
+        app.package_id = package_id
+        app.platform = platform
+    else:
+        app = MobileApp(name=name, package_id=package_id, platform=platform)
+        db.add(app)
+    db.commit()
+    return {"status": "success"}
+
+@router.delete("/mobile/apps/{app_id}")
+async def delete_mobile_app(app_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    check_admin(current_user)
+    from app.core.database import MobileApp
+    app = db.query(MobileApp).get(app_id)
+    if app:
+        db.delete(app); db.commit()
+    return {"status": "success"}
 
 @router.get("/admin/logs")
 async def get_admin_logs(

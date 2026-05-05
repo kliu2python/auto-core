@@ -20,3 +20,6 @@ bcrypt==3.2.0
 docker
 celery[redis]
 httpx
+pytest
+allure-pytest
+python-jenkins

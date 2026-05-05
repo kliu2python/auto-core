@@ -60,6 +60,7 @@ class Task(Base):
     status = Column(String, default="pending") # pending, planning, running, completed, failed
     plan = Column(Text, nullable=True) # JSON string of steps
     video_url = Column(String, nullable=True)
+    report_url = Column(String, nullable=True)
     is_public = Column(Boolean, default=False)
     enable_uiux = Column(Boolean, default=True)
     platform = Column(String, default="web") # web, android_emulator, android_real, ios_real
@@ -79,11 +80,14 @@ class Task(Base):
     group_id = Column(Integer, ForeignKey("groups.id"))
     credential_id = Column(Integer, ForeignKey("credentials.id"), nullable=True)
     config_map_id = Column(Integer, ForeignKey("config_maps.id"), nullable=True)
+    case_id = Column(String, ForeignKey("composed_test_cases.id"), nullable=True)
+    external_id = Column(String, nullable=True) # Jenkins build number or other external ref
     
     creator = relationship("User", back_populates="tasks")
     group = relationship("Group", back_populates="tasks")
     credential = relationship("Credential")
     config_map = relationship("ConfigMap")
+    case = relationship("ComposedTestCase")
 
 class Issue(Base):
     __tablename__ = "issues"
@@ -128,7 +132,9 @@ class ScriptRun(Base):
     __tablename__ = "script_runs"
     id = Column(Integer, primary_key=True, index=True)
     script_id = Column(String, index=True)
+    script_name = Column(String, nullable=True)
     status = Column(String, default="running") # running, completed, failed
+    report_url = Column(String, nullable=True)
     logs = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     finished_at = Column(DateTime, nullable=True)
@@ -190,6 +196,14 @@ class ConfigMap(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     group = relationship("Group")
+
+class MobileApp(Base):
+    __tablename__ = "mobile_apps"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, index=True)
+    package_id = Column(String, index=True) # com.fortinet.ftm or bundle id
+    platform = Column(String) # android, ios
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
