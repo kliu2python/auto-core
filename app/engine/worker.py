@@ -158,12 +158,11 @@ def execute_automation_task(task_id):
                 credentials = {"u": t.credential.username, "p": t.credential.password}
             
             # Run the mission
-            await supervisor.run(
+            await supervisor.run_execution(
                 url=t.url,
                 goal=t.goal,
+                plan=json.loads(t.plan) if t.plan else None,
                 platform=platform,
-                credentials=credentials,
-                plan_data=json.loads(t.plan) if t.plan else None,
                 enable_uiux=t.enable_uiux
             )
             
