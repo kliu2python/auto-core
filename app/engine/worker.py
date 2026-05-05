@@ -54,6 +54,14 @@ def generate_planning_task(url, goal, task_id, generation_mode="fuzzy", config_m
             redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "plan_generated", "task_id": task_id, "plan": plan.model_dump()}))
         except Exception as e:
             logger.error(f"Planning failed: {str(e)}")
+            db = SessionLocal()
+            task = db.query(Task).filter(Task.id == task_id).first()
+            if task:
+                task.status = "failed"
+                task.failure_reason = f"Planning failed: {str(e)}"
+                db.commit()
+            db.close()
+            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e)}))
     try: asyncio.run(run_planning())
     finally: task_id_var.reset(token)
 
@@ -124,12 +132,59 @@ def execute_automation_task(task_id):
             redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": t.status, "task_id": task_id, "report_url": t.report_url}))
             return
 
+        # FALLBACK: AI Supervisor Logic
         async def on_step(sd):
             redis_client.set(f"task:{task_id}:latest", json.dumps(sd), ex=3600)
             redis_client.publish(f"task:{task_id}:stream", json.dumps(sd))
-        supervisor = StreamingSupervisor(task_id=task_id, on_step=on_step)
-        # ... fallback to AI logic (omitted for brevity in this rewrite, but should ideally be preserved)
-        # For now, focus on official script path.
+
+        try:
+            db = SessionLocal()
+            t = db.query(Task).filter(Task.id == task_id).first()
+            if not t: return
+            
+            t.status = "running"
+            t.started_at = datetime.utcnow()
+            db.commit()
+            
+            # Start execution container
+            DockerManager.start_container(task_id)
+            
+            supervisor = StreamingSupervisor(task_id=task_id, on_step=on_step)
+            
+            # Standard mission flow
+            platform = t.platform or "web"
+            credentials = None
+            if t.credential:
+                credentials = {"u": t.credential.username, "p": t.credential.password}
+            
+            # Run the mission
+            await supervisor.run(
+                url=t.url,
+                goal=t.goal,
+                platform=platform,
+                credentials=credentials,
+                plan_data=json.loads(t.plan) if t.plan else None,
+                enable_uiux=t.enable_uiux
+            )
+            
+            t.status = "completed"
+            t.finished_at = datetime.utcnow()
+            db.commit()
+            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "completed", "task_id": task_id}))
+            
+        except Exception as e:
+            logger.error(f"Mission failed: {str(e)}")
+            db = SessionLocal()
+            t = db.query(Task).filter(Task.id == task_id).first()
+            if t:
+                t.status = "failed"
+                t.failure_reason = str(e)
+                t.finished_at = datetime.utcnow()
+                db.commit()
+            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e)}))
+        finally:
+            DockerManager.stop_container(task_id)
+            db.close()
 
     try: asyncio.run(run_mission())
     finally: task_id_var.reset(token)

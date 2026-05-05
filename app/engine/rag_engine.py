@@ -76,7 +76,7 @@ class RAGEngine:
             api_key=global_client.api_key, 
             api_base=str(global_client.base_url).rstrip("/"),
             is_chat_model=True,
-            timeout=120.0
+            timeout=60.0
         )
         Settings.llm = self.main_llm
         
@@ -84,7 +84,7 @@ class RAGEngine:
         Settings.embed_model = OllamaEmbedding(
             model_name=embed_model,
             base_url=embed_base_url,
-            timeout=120.0
+            timeout=20.0
         )
         
         self.index = None
