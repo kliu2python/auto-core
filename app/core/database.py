@@ -34,6 +34,7 @@ class User(Base):
     hashed_password = Column(String)
     role = Column(String, default="user")
     created_at = Column(DateTime, default=datetime.utcnow)
+    onboarding_dismissed = Column(Boolean, default=False)  # Track if onboarding was dismissed
     groups = relationship("Group", secondary=user_groups, back_populates="users")
     tasks = relationship("Task", back_populates="creator")
 

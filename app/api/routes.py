@@ -190,7 +190,7 @@ def register(u: str = Body(...), p: str = Body(...), g_ids: list = Body([]), db:
     return {"status": "success"}
 
 @router.post("/tasks")
-async def create_task(url: str = Body(...), goal: str = Body(...), mission: str = Body(None), group_id: int = Body(...), credential_id: Optional[int] = Body(None), config_map_id: Optional[int] = Body(None), is_public: bool = Body(False), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def create_task(url: str = Body(...), goal: str = Body(...), mission: str = Body(None), group_id: int = Body(...), credential_id: Optional[int] = Body(None), config_map_id: Optional[int] = Body(None), is_public: bool = Body(False), enable_uiux: bool = Body(True), generation_mode: str = Body("fuzzy"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     # Authorization Check: Ensure user belongs to the group OR is admin
     user_group_ids = [g.id for g in current_user.groups]
     if current_user.role != "admin" and group_id not in user_group_ids:
@@ -216,6 +216,7 @@ async def create_task(url: str = Body(...), goal: str = Body(...), mission: str 
         creator_id=current_user.id,
         status="planning",
         is_public=is_public,
+        enable_uiux=enable_uiux,
         generation_mode=generation_mode
     )
     db.add(new_task); db.commit()
@@ -1199,8 +1200,21 @@ async def get_my_profile(current_user: User = Depends(get_current_user)):
         "id": current_user.id,
         "username": current_user.username,
         "role": current_user.role,
+        "onboarding_dismissed": current_user.onboarding_dismissed or False,
         "groups": [{"id": g.id, "name": g.name} for g in current_user.groups]
     }
+
+@router.post("/user/onboarding/dismiss")
+async def dismiss_onboarding(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Mark onboarding as dismissed for the current user"""
+    current_user.onboarding_dismissed = True
+    db.commit()
+    return {"status": "success", "onboarding_dismissed": True}
+
+@router.get("/user/onboarding/status")
+async def get_onboarding_status(current_user: User = Depends(get_current_user)):
+    """Get onboarding status for the current user"""
+    return {"onboarding_dismissed": current_user.onboarding_dismissed or False}
 
 # --- ConfigMaps (Group Assets) ---
 @router.get("/config-maps")
