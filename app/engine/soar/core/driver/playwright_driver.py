@@ -76,7 +76,8 @@ class PlaywrightDriver(BaseDriver):
 
     async def run_cmd(self, cmd: str) -> str:
         async with self._lock:
-            res = DockerManager.run_command(self.task_id, f"agent-browser {cmd}")
+            # Use session-isolated commands to avoid daemon conflicts
+            res = DockerManager.run_command(self.task_id, f"agent-browser --session {self._session_id} {cmd}")
             if "Error:" in res or "✗" in res: raise RuntimeError(f"Browser action failed: {res}")
             if isinstance(res, str):
                 res = res.strip()

@@ -43,6 +43,10 @@ SECRET_KEY = os.getenv("SECRET_KEY", "cyberpunk-secret-key-2026")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 600
 
+# Mission Timeout Configuration
+MISSION_TIMEOUT_SECONDS = int(os.getenv("MISSION_TIMEOUT_SECONDS", "1800"))  # 30 min default
+MISSION_CHECK_INTERVAL = int(os.getenv("MISSION_CHECK_INTERVAL", "30"))  # 30 sec
+
 # AI Configuration
 client = OpenAI(
     api_key=os.getenv("OPENAI_API_KEY", "sk-deiISZGhETR2FVM5DLYJiQ"),

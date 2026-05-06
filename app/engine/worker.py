@@ -241,6 +241,14 @@ def execute_automation_task(task_id):
             redis_client.set(f"task:{task_id}:latest", json.dumps(sd), ex=3600)
             redis_client.publish(f"task:{task_id}:stream", json.dumps(sd))
 
+            # Update heartbeat on each step
+            db = SessionLocal()
+            task = db.query(Task).filter(Task.id == task_id).first()
+            if task:
+                task.heartbeat_at = datetime.utcnow()
+                db.commit()
+            db.close()
+
         supervisor = StreamingSupervisor(task_id=task_id, on_step=on_step)
         redis_client.hset(f"task:{task_id}", mapping={"status": "running"})
         

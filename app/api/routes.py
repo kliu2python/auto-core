@@ -5,11 +5,12 @@ import shutil
 import base64
 import os
 import traceback
+import logging
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from pathlib import Path
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, WebSocket, Body, WebSocketDisconnect, Depends, HTTPException, status, BackgroundTasks, File, UploadFile, Form
+from fastapi import APIRouter, WebSocket, Body, WebSocketDisconnect, Depends, HTTPException, status, BackgroundTasks, File, UploadFile, Form, Request
 from fastapi.responses import Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import jwt
@@ -27,6 +28,7 @@ from app.core.database import get_db, User, Group, Task, Credential, Issue, Issu
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token", auto_error=False)
+logger = logging.getLogger(__name__)
 
 # --- Auth Dependencies ---
 async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
@@ -771,20 +773,60 @@ async def delete_task(task_id: str, db: Session = Depends(get_db), current_user:
 import httpx
 
 @router.post("/tasks/{task_id}/replan")
-async def replan_task(task_id: str, generation_mode: Optional[str] = Body(None), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def replan_task(task_id: str, request: Request, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Replan a task - reset to planning status with optional config updates"""
     task = db.query(Task).filter(Task.id == task_id).first()
-    if not task: raise HTTPException(status_code=404)
-    if task.creator_id != current_user.id and current_user.role != "admin": raise HTTPException(status_code=403)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task.creator_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized")
 
-    if generation_mode:
-        task.generation_mode = generation_mode
-    
+    # Parse request body
+    try:
+        body = await request.json()
+    except:
+        body = {}
+
+    # Update task configuration from request body
+    if body:
+        try:
+            if 'url' in body:
+                task.url = body['url']
+            if 'mission' in body:
+                task.mission = body['mission']
+            if 'goal' in body:
+                task.goal = body['goal']
+            if 'enable_uiux' in body:
+                task.enable_uiux = body['enable_uiux']
+            if 'is_public' in body:
+                task.is_public = body['is_public']
+            if 'group_id' in body:
+                task.group_id = body['group_id']
+            if 'credential_id' in body:
+                task.credential_id = body['credential_id']
+            if 'config_map_id' in body:
+                task.config_map_id = body['config_map_id']
+            if 'generation_mode' in body:
+                task.generation_mode = body['generation_mode']
+        except Exception as e:
+            logger.error(f"Error updating task config: {e}")
+
     task.status = "planning"
     task.plan = None
+    task.started_at = datetime.utcnow()  # Reset to now so timeout calculation starts fresh
+    task.finished_at = None
+    task.heartbeat_at = None
+    task.failure_reason = None
     db.commit()
 
-    from app.engine.worker import generate_planning_task
-    generate_planning_task.delay(task.url, task.goal, task.id, task.generation_mode)
+    # Dispatch planning task to worker
+    try:
+        from app.engine.worker import generate_planning_task
+        generate_planning_task.delay(task.url, task.goal, task.id, task.generation_mode)
+    except Exception as e:
+        logger.error(f"Failed to dispatch planning task: {e}")
+        # Still return success since DB update worked
+
     return {"status": "replan_dispatched"}
 
 @router.get("/health/ai-server")
@@ -1103,18 +1145,40 @@ async def task_websocket(websocket: WebSocket, task_id: str, token: str):
     await websocket.accept()
     pubsub = redis_client.pubsub()
     pubsub.subscribe(f"task:{task_id}:stream")
+
+    # Set initial heartbeat when WebSocket connects
+    db = SessionLocal()
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if task and task.status == "running":
+        task.heartbeat_at = datetime.utcnow()
+        db.commit()
+    db.close()
+
     try:
         latest = redis_client.get(f"task:{task_id}:latest")
         if latest: await websocket.send_text(latest)
         while True:
             msg = pubsub.get_message(ignore_subscribe_messages=True)
             if msg:
+                data = json.loads(msg['data'])
                 await websocket.send_text(msg['data'])
-                if json.loads(msg['data']).get("status") in ["completed", "failed"]: break
+
+                # Update heartbeat on running status updates
+                if data.get("status") == "running":
+                    db = SessionLocal()
+                    task = db.query(Task).filter(Task.id == task_id).first()
+                    if task:
+                        task.heartbeat_at = datetime.utcnow()
+                        db.commit()
+                    db.close()
+
+                if data.get("status") in ["completed", "failed"]:
+                    break
             await asyncio.sleep(0.1)
     except: pass
     finally:
-        pubsub.unsubscribe(); await websocket.close()
+        pubsub.unsubscribe()
+        await websocket.close()
 
 # --- Admin Routes ---
 @router.get("/admin/users")

@@ -45,22 +45,29 @@ class DockerManager:
         if not docker_sdk_client:
             docker_sdk_client = get_docker_client()
         if not docker_sdk_client: raise RuntimeError("Docker Daemon unreachable")
-        
+
         container_name = f"exec_{task_id}"
         network = DockerManager._get_network()
-        
+
+        # Clean up any existing container for this task first
         try:
-            from app.core.config import REPORTS_DIR
-            container = docker_sdk_client.containers.get(container_name)
-            if container.status != "running":
-                container.start()
-            return container
+            existing_container = docker_sdk_client.containers.get(container_name)
+            if existing_container:
+                logger.info(f"Removing existing container: {container_name}")
+                existing_container.stop()
+                existing_container.remove(force=True)
         except docker.errors.NotFound:
+            pass  # Expected - no existing container
+        except Exception as e:
+            logger.warning(f"Error removing old container: {e}")
+
+        # Create fresh container
+        try:
             from app.core.config import REPORTS_DIR
             host_path = str(REPORTS_DIR.absolute() / task_id)
             # Ensure host directory exists before mounting
             os.makedirs(host_path, exist_ok=True)
-            
+
             logger.info(f"Starting container: {container_name} with mount: {host_path}")
             return docker_sdk_client.containers.run(
                 IMAGE_NAME,
@@ -74,6 +81,9 @@ class DockerManager:
                     host_path: {'bind': f'/app/reports/{task_id}', 'mode': 'rw'}
                 }
             )
+        except Exception as e:
+            logger.error(f"Failed to create container: {e}")
+            raise
 
     @staticmethod
     def run_command(task_id: str, cmd: str):

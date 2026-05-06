@@ -759,9 +759,17 @@ const MissionLogic = {
             // Error toast is already shown by Auth.fetch
         }
     },    replanTask(tid) {
-        UI.confirm(`Regenerate?`, async () => {
-            const res = await Auth.fetch(`/tasks/${tid}/replan`, { method: 'POST' });
-            if (res.ok) { UI.toast('Triggered', 'success'); if (State.taskId === tid) { State.plan = null; State.stage = 2; MissionView.render(); this.connectWebSocket(tid); } else MissionView.loadDashboardData(); }
+        UI.confirm(`Regenerate strategy for this mission?`, async () => {
+            try {
+                await Auth.fetch(`/tasks/${tid}/replan`, { method: 'POST' });
+                UI.toast('Regenerating strategy...', 'success');
+                // Navigate to Mission Control to wait for planning to complete
+                State.stage = 0;
+                MissionView.render();
+            } catch (e) {
+                // Error already shown by Auth.fetch
+                console.error('Regenerate failed:', e);
+            }
         });
     },
     // Re-start orchestration with changed config
@@ -788,17 +796,23 @@ const MissionLogic = {
 
         UI.toast('Restarting orchestration...', 'info');
         try {
-            const res = await (await Auth.fetch(`/tasks/${State.taskId}/replan`, {
+            // Auth.fetch throws on error, so if we get here, it succeeded
+            console.log('[restartOrchestration] Sending replan request for task:', State.taskId);
+            await Auth.fetch(`/tasks/${State.taskId}/replan`, {
                 method: 'POST',
                 body: JSON.stringify(p)
-            })).json();
-            State.hasUnsavedChanges = false; // Reset changes on success
+            });
+            console.log('[restartOrchestration] Replan request succeeded, navigating to stage 0');
+            // Success - reset state and navigate to Mission Control
+            State.hasUnsavedChanges = false;
             State.plan = null;
-            State.stage = 2;
+            State.stage = 0; // Navigate to Mission Control (stage 0)
+            console.log('[restartOrchestration] State.stage set to 0, calling MissionView.render()');
             MissionView.render();
             UI.toast('Orchestration restarted', 'success');
         } catch (e) {
-            UI.toast('Failed to restart: ' + e.message, 'error');
+            // Error already shown by Auth.fetch via toast
+            console.error('[restartOrchestration] Error:', e);
         }
     },
     updateStep(index, val) {

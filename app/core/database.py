@@ -68,6 +68,10 @@ class Task(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     started_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)
+
+    # Timeout tracking
+    heartbeat_at = Column(DateTime, nullable=True)  # Last activity timestamp
+    timeout_seconds = Column(Integer, default=1800)  # Default 30min timeout
     
     creator_id = Column(Integer, ForeignKey("users.id"))
     group_id = Column(Integer, ForeignKey("groups.id"))

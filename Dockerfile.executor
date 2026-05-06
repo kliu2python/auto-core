@@ -50,5 +50,8 @@ COPY app /app/app
 # Set PYTHONPATH to allow importing from the root
 ENV PYTHONPATH=/app
 
+# Ignore HTTPS certificate errors for automation (corporate proxies, self-signed certs)
+ENV AGENT_BROWSER_IGNORE_HTTPS_ERRORS=true
+
 # Default command: Stay alive
 CMD ["tail", "-f", "/dev/null"]
