@@ -1368,14 +1368,36 @@ async def create_credential(name: str = Body(...), u: str = Body(...), p: str = 
     db.add(new_cred); db.commit()
     return {"status": "success"}
 
+@router.put("/credentials/{cred_id}")
+async def update_credential(cred_id: int, name: str = Body(...), u: str = Body(...), p: str = Body(None), email_u: str = Body(None), email_p: str = Body(None), group_id: int = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Update an existing credential. Password (p) is optional - leave unchanged if not provided."""
+    cred = db.query(Credential).get(cred_id)
+    if not cred:
+        raise HTTPException(status_code=404, detail="Credential not found")
+
+    # Verify user has permission
+    if current_user.role != "admin" and cred.group_id not in [g.id for g in current_user.groups]:
+        raise HTTPException(status_code=403, detail="Not authorized to update this credential")
+
+    # Update fields
+    cred.name = name
+    cred.username = u
+    if p:  # Only update password if provided
+        cred.password = p
+    cred.email_user = email_u
+    cred.email_pass = email_p
+    cred.group_id = group_id
+    db.commit()
+    return {"status": "success"}
+
 @router.delete("/credentials/{cred_id}")
 async def delete_credential(cred_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     cred = db.query(Credential).get(cred_id)
     if not cred: return {"status": "success"}
-    
+
     if current_user.role != "admin" and cred.group_id not in [g.id for g in current_user.groups]:
         raise HTTPException(status_code=403, detail="Not authorized to delete this group asset")
-        
+
     db.delete(cred); db.commit()
     return {"status": "success"}
 

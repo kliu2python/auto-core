@@ -63,27 +63,42 @@ const UI = {
     prompt(title, fields, onConfirm) {
         const overlay = document.createElement('div');
         overlay.className = 'overlay';
+
+        // Helper to render password toggle eye icon
+        const renderInput = (f) => {
+            const valueAttr = f.value !== undefined && f.value !== null ? `value="${String(f.value).replace(/"/g, '\\\'')}"` : '';
+            const hasValue = f.value && String(f.value).length > 0;
+            const showToggle = f.togglePassword && f.type === 'password' && hasValue;
+
+            if (f.type === 'select') {
+                const selectedVal = f.value !== undefined ? f.value : f.options[0]?.value;
+                return `<select id="prompt-${f.id}" style="width:100%">${f.options.map(o => `<option value="${o.value}" ${o.value == selectedVal ? 'selected' : ''}>${o.label}</option>`).join('')}</select>`;
+            } else if (f.type === 'checkbox') {
+                return `<div style="display:flex; align-items:center; gap:8px">
+                         <input type="checkbox" id="prompt-${f.id}" ${f.checked ? 'checked' : ''} style="width:auto">
+                         <span style="font-size:13px; color:var(--text-main)">${f.description || ''}</span>
+                       </div>`;
+            } else if (f.type === 'file') {
+                return `<input type="file" id="prompt-${f.id}" style="width:100%" multiple>`;
+            } else {
+                return `<div style="position:relative">
+                    <input type="${f.type}" id="prompt-${f.id}" placeholder="${f.placeholder}" ${valueAttr} style="width:100%; padding-right: ${showToggle ? '36px' : '12px'}">
+                    ${showToggle ? `<button type="button" onclick="window.togglePasswordVisibility('prompt-${f.id}', this)" style="position:absolute; right:8px; top:50%; transform:translateY(-50%); background:none; border:none; cursor:pointer; padding:4px; display:flex; align-items:center; justify-content:center; color:var(--text-secondary)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>` : ''}
+                </div>`;
+            }
+        };
+
         overlay.innerHTML = `<div class="card" style="width:400px">
             <h3 style="margin-top:0">${title}</h3>
             <div id="prompt-fields-container">
                 ${fields.map(f => `<div style="margin-bottom:16px; text-align:left">
                     <label style="font-size:12px; font-weight:700; color:var(--text-secondary); display:block; margin-bottom:4px">${f.label}</label>
-                    ${f.type === 'select'
-                        ? `<select id="prompt-${f.id}" style="width:100%">${f.options.map(o => `<option value="${o.value}">${o.label}</option>`).join('')}</select>`
-                        : (f.type === 'checkbox'
-                            ? `<div style="display:flex; align-items:center; gap:8px">
-                                 <input type="checkbox" id="prompt-${f.id}" ${f.checked ? 'checked' : ''} style="width:auto">
-                                 <span style="font-size:13px; color:var(--text-main)">${f.description || ''}</span>
-                               </div>`
-                            : (f.type === 'file'
-                                ? `<input type="file" id="prompt-${f.id}" style="width:100%" multiple>`
-                                : `<input type="${f.type}" id="prompt-${f.id}" placeholder="${f.placeholder}" style="width:100%">`
-                              )
-                          )
-                    }
+                    ${renderInput(f)}
                 </div>`).join('')}
             </div>
-            <div class="flex-row" style="justify-content:flex-end; gap:8px; margin-top:24px">
+            <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:24px">
                 <button class="btn btn-outline" id="prompt-cancel">Cancel</button>
                 <button class="btn btn-blue" id="prompt-confirm">Submit</button>
             </div>
@@ -114,6 +129,17 @@ const UI = {
     closeModal() {
         const modal = document.getElementById('active-modal-overlay');
         if (modal) modal.remove();
+    },
+    // Toggle password visibility
+    togglePasswordVisibility(inputId, btn) {
+        const input = document.getElementById(inputId);
+        if (!input) return;
+        const isHidden = input.type === 'password';
+        input.type = isHidden ? 'text' : 'password';
+        // Update icon
+        btn.innerHTML = isHidden
+            ? '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/><line x1="2" y1="2" x2="22" y2="22"/></svg>'
+            : '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
     },
     showImageDirect(url) {        const overlay = document.createElement('div');
         overlay.className = 'overlay';
@@ -2263,8 +2289,11 @@ const CredentialsVault = {
                 <td><code style="background:var(--background); padding:2px 6px; border-radius:4px">${c.username}</code></td>
                 <td>${c.email_user ? `<div style="font-size:12px; color:var(--text-secondary)">Email: ${c.email_user}</div>` : '<small style="color:var(--text-muted)">No OTP Email</small>'}</td>
                 <td><span class="badge badge-blue">${c.group}</span></td>
-                <td>
-                    <button class="btn btn-red-outline btn-icon-only" onclick="window.CredentialsVault.deleteCredential(${c.id})">
+                <td style="white-space: nowrap;">
+                    <button class="btn btn-blue-outline btn-icon-only" onclick="event.stopPropagation(); window.CredentialsVault.editCredential(${c.id});" title="Edit" style="display: inline-flex;">
+                        <i data-lucide="edit-2"></i>
+                    </button>
+                    <button class="btn btn-red-outline btn-icon-only" onclick="event.stopPropagation(); window.CredentialsVault.deleteCredential(${c.id});" title="Delete" style="display: inline-flex;">
                         <i data-lucide="trash-2"></i>
                     </button>
                 </td>
@@ -2292,6 +2321,44 @@ const CredentialsVault = {
             if (res.ok) { UI.toast('Credential Saved', 'success'); this.render(); }
         });
     },
+
+    async editCredential(id) {
+        const allGroups = await (await Auth.fetch('/groups/list')).json();
+        const myProfile = await (await Auth.fetch('/user/profile')).json();
+        const isAdmin = State.role === 'admin';
+        const options = isAdmin ? allGroups : myProfile.groups;
+
+        // Fetch existing credential data
+        const creds = await (await Auth.fetch('/credentials')).json();
+        const cred = creds.find(c => c.id === id);
+        if (!cred) return;
+
+        UI.prompt('Edit Credential', [
+            { id: 'name', label: 'Label Name', type: 'text', placeholder: 'e.g. FortiGate Prod', value: cred.name },
+            { id: 'u', label: 'Product Username', type: 'text', placeholder: 'admin', value: cred.username },
+            { id: 'p', label: 'Product Password (leave blank to keep unchanged)', type: 'password', placeholder: 'password', togglePassword: true, value: cred.password },
+            { id: 'email_u', label: 'OTP Email (Optional)', type: 'text', placeholder: 'user@fortinet.com', value: cred.email_user || '' },
+            { id: 'email_p', label: 'OTP Email Password (Optional)', type: 'password', placeholder: 'email password', togglePassword: true, value: cred.email_pass || '' },
+            { id: 'group_id', label: 'Assign to Group', type: 'select', options: options.map(g => ({ value: g.id, label: g.name })), value: cred.group_id }
+        ], async (vals) => {
+            if (!vals.name || !vals.u || !vals.group_id) return;
+            const body = {
+                name: vals.name,
+                u: vals.u,
+                group_id: parseInt(vals.group_id)
+            };
+            // Only include password if changed
+            if (vals.p) {
+                body.p = vals.p;
+            }
+            if (vals.email_u) body.email_u = vals.email_u;
+            if (vals.email_p) body.email_p = vals.email_p;
+
+            const res = await Auth.fetch(`/credentials/${id}`, { method: 'PUT', body: JSON.stringify(body) });
+            if (res.ok) { UI.toast('Credential Updated', 'success'); this.render(); }
+        });
+    },
+
     async deleteCredential(id) {
         UI.confirm('Delete this group asset?', async () => {
             const res = await Auth.fetch(`/credentials/${id}`, { method: 'DELETE' });
@@ -3040,6 +3107,7 @@ window.MissionView = MissionView;
 window.Generator = Generator;
 window.State = State;
 window.UI = UI;
+window.togglePasswordVisibility = UI.togglePasswordVisibility.bind(UI);
 window.Auth = Auth;
 window.Onboarding = Onboarding;
 window.CaseArchive = CaseArchive;

@@ -129,7 +129,7 @@ class PlaywrightDriver(BaseDriver):
 
     async def navigate(self, url: str) -> None:
         self._log_action("navigate", {"url": url})
-        await self.run_cmd(f"open \"{url}\" --ignore-https-errors")
+        await self.run_cmd(f"open \"{url}\"")
         await asyncio.sleep(2)
         await self._push_live_update(f"Navigated to {url}")
 
