@@ -776,6 +776,7 @@ const MissionLogic = {
             });
             if (res.ok) {
                 State.hasUnsavedChanges = false; // Reset changes on success
+                State.failureReason = null; // Clear old error info
                 State.stage = 0; // Navigate to Mission Control
                 MissionView.render();
                 UI.toast('Mission Dispatched', 'success');
@@ -790,6 +791,7 @@ const MissionLogic = {
                 await Auth.fetch(`/tasks/${tid}/replan`, { method: 'POST' });
                 UI.toast('Regenerating strategy...', 'success');
                 // Navigate to Mission Control to wait for planning to complete
+                State.failureReason = null; // Clear old error info
                 State.stage = 0;
                 MissionView.render();
             } catch (e) {
@@ -832,6 +834,7 @@ const MissionLogic = {
             // Success - reset state and navigate to Mission Control
             State.hasUnsavedChanges = false;
             State.plan = null;
+            State.failureReason = null; // Clear old error info
             State.stage = 0; // Navigate to Mission Control (stage 0)
             console.log('[restartOrchestration] State.stage set to 0, calling MissionView.render()');
             MissionView.render();
