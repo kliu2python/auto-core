@@ -10,9 +10,9 @@ if (!window.crypto.randomUUID) {
 // Global State Management
 let State = {
     taskId: '', plan: null, taskStatus: null, taskUrl: '', taskGoal: '', history: [], finalResults: [], ws: null,
-    stage: 0, 
-    user: localStorage.getItem('username') || null, 
-    role: localStorage.getItem('role'), 
+    stage: 0,
+    user: localStorage.getItem('username') || null,
+    role: localStorage.getItem('role'),
     token: localStorage.getItem('token'),
     tasks: [], searchQuery: '', statusFilter: 'all', currentPage: 1, pageSize: 10,
     dashboardTimer: null,
@@ -21,7 +21,7 @@ let State = {
     // Lego & 2.0 State
     registry: [], // List of available blocks
     browserTab: 'test', // 'test', 'tool', 'cred'
-    credentials: [], 
+    credentials: [],
     activeSkills: [], // Non-linear tools (UIUX, OTP, etc)
     composedSteps: [], // Current blocks in generator
     testCases: [], // Saved composed cases
@@ -29,7 +29,10 @@ let State = {
     // Execution Review State
     viewerIndex: -1,
     issues: [],
-    scripts: []
+    scripts: [],
+    // Change tracking for unsaved edits
+    hasUnsavedChanges: false,
+    currentStageHasChanges: false
 };
 
 const UI = {
@@ -194,13 +197,18 @@ const UI = {
             <div class="workflow-nav">
                 <button class="btn btn-outline" onclick="MissionLogic.goBack()"><i data-lucide="arrow-left"></i> BACK</button>
                 <div style="flex:1; display:flex; justify-content:flex-end; gap:20px">
-                    ${nodes.map(n => `
-                        <div class="nav-node ${State.stage===n.id?'active':''} ${State.stage>n.id?'done':''}" 
-                             onclick="MissionLogic.setStage(${n.id})" 
-                             style="cursor:pointer">
+                    ${nodes.map(n => {
+                        const isActive = State.stage === n.id;
+                        const isDone = State.stage > n.id;
+                        const isDisabled = isActive; // Disable button when on current stage
+                        return `
+                        <div class="nav-node ${isActive ? 'active' : ''} ${isDone ? 'done' : ''}"
+                             onclick="${isDisabled ? '' : 'MissionLogic.setStage(' + n.id + ')'}"
+                             style="${isDisabled ? 'cursor:not-allowed; opacity:0.5;' : 'cursor:pointer'}">
                             <div class="node-circle">${n.id}</div>
                             <div class="system-status">${n.label}</div>
-                        </div>`).join('')}
+                        </div>`;
+                    }).join('')}
                 </div>
             </div>`;
         lucide.createIcons({ props: { query: '#stepper-region' } });
@@ -241,7 +249,7 @@ const UI = {
             const colors = {
                 'completed': '#059669',    // green
                 'achieved': '#7c3aed',     // purple
-                'ready': '#ea580c',        // orange
+                'ready': '#0891b1',        // teal
                 'failed': '#dc2626',       // red
                 'pending': '#475569',      // gray
                 'planning': '#2563eb',     // blue
@@ -360,15 +368,15 @@ const UI = {
                     ${isReview ? `
                     <div class="form-group-row">
                         <label>Target Group</label>
-                        <select id="groupSelect" onchange="MissionLogic.checkConfigChanges()"></select>
+                        <select id="groupSelect" onchange="MissionLogic.trackConfigChanges()"></select>
                     </div>
                     <div class="form-group-row">
                         <label>Group Credentials</label>
-                        <select id="credSelect" onchange="MissionLogic.checkConfigChanges()"></select>
+                        <select id="credSelect" onchange="MissionLogic.trackConfigChanges()"></select>
                     </div>
                     <div class="form-group-row">
                         <label>Config Map (Env Vars)</label>
-                        <select id="configMapSelect" onchange="MissionLogic.checkConfigChanges()"></select>
+                        <select id="configMapSelect" onchange="MissionLogic.trackConfigChanges()"></select>
                     </div>` : `
                     <div class="form-group-row">
                         <label>Target Group</label>
@@ -384,33 +392,28 @@ const UI = {
                     </div>`}
                     <div class="form-group-row">
                         <label>Target URL</label>
-                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" ${isReview ? 'oninput="MissionLogic.checkConfigChanges()"' : 'onchange="MissionLogic.checkConfigChanges()"'}>
+                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" oninput="MissionLogic.trackConfigChanges()">
                     </div>
                     <div class="form-group">
                         <label>Mission (max 60 chars)</label>
-                        <input type="text" id="missionInput" placeholder="Enter mission subject..." value="${isReview ? State.taskMission : ''}" maxlength="60" style="width:100%; font-size:14px; padding:10px 12px; box-sizing:border-box" ${isReview ? 'oninput="MissionLogic.checkConfigChanges()"' : 'oninput="MissionLogic.checkConfigChanges()"'}>
+                        <input type="text" id="missionInput" placeholder="Enter mission subject..." value="${isReview ? State.taskMission : ''}" maxlength="60" style="width:100%; font-size:14px; padding:10px 12px; box-sizing:border-box" oninput="MissionLogic.trackConfigChanges()">
                     </div>
                     <div class="form-group">
                         <label>Goal</label>
-                        <textarea id="goalInput" placeholder="Describe..." style="width:100%; height:120px" ${isReview ? 'oninput="MissionLogic.checkConfigChanges()"' : 'oninput="MissionLogic.checkConfigChanges()"'}>${isReview ? State.taskGoal : ''}</textarea>
+                        <textarea id="goalInput" placeholder="Describe..." style="width:100%; height:120px" oninput="MissionLogic.trackConfigChanges()">${isReview ? State.taskGoal : ''}</textarea>
                     </div>
                     ${isReview ? `
                     <div style="margin-top:24px; display:flex; flex-direction:column; gap:12px; padding:12px; background:var(--background); border-radius:var(--radius-md)">
                         <div style="display:flex; align-items:center; gap:10px">
-                            <input type="checkbox" id="uiuxToggle" ${State.originalTask?.enable_uiux ? 'checked' : ''} style="width:18px; height:18px; margin:0; cursor:pointer" onchange="MissionLogic.checkConfigChanges()">
+                            <input type="checkbox" id="uiuxToggle" ${State.originalTask?.enable_uiux ? 'checked' : ''} style="width:18px; height:18px; margin:0; cursor:pointer" onchange="MissionLogic.trackConfigChanges()">
                             <label for="uiuxToggle" style="font-size:13px; font-weight:600; cursor:pointer; color:var(--text-secondary)">Enable AI UI/UX Verification (Skill)</label>
                         </div>
                         <div style="display:flex; align-items:center; gap:10px">
-                            <input type="checkbox" id="publicToggle" ${State.originalTask?.is_public ? 'checked' : ''} style="width:18px; height:18px; margin:0; cursor:pointer" onchange="MissionLogic.checkConfigChanges()">
+                            <input type="checkbox" id="publicToggle" ${State.originalTask?.is_public ? 'checked' : ''} style="width:18px; height:18px; margin:0; cursor:pointer" onchange="MissionLogic.trackConfigChanges()">
                             <label for="publicToggle" style="font-size:13px; font-weight:600; cursor:pointer; color:var(--text-secondary)">Make Public</label>
                         </div>
                     </div>
-                    <div id="config-action-buttons" style="display: ${State.hasChanges ? 'none' : 'flex'}; flex-direction: column; gap: 12px; width: 100%; margin-top: 32px;">
-                        <button class="btn btn-blue" style="width:100%; height:48px; justify-content:center" onclick="MissionLogic.goToStrategy()"><i data-lucide="arrow-right"></i> Go to Strategy</button>
-                        <button class="btn btn-outline" style="width:100%; height:48px; justify-content:center" onclick="MissionLogic.goToExecution()"><i data-lucide="play"></i> Go to Execute</button>
-                        <button class="btn btn-outline" style="width:100%; height:48px; justify-content:center" onclick="MissionLogic.goToValidate()"><i data-lucide="circle-check"></i> Go to Validate</button>
-                    </div>
-                    <button id="config-restart-button" style="display: ${State.hasChanges ? 'flex' : 'none'}; width:100%; margin-top:32px; height:48px; justify-content:center" class="btn btn-blue" onclick="MissionLogic.restartOrchestration()"><i data-lucide="refresh-cw"></i> Re-Start Orchestration</button>
+                    <button id="config-restart-button" style="width:100%; margin-top:32px; height:48px; justify-content:center" class="btn btn-blue" onclick="MissionLogic.restartOrchestration()"><i data-lucide="refresh-cw"></i> Re-Start Orchestration</button>
                 </div>` : `
                     <div class="form-group">
                         <label>Generation Mode</label>
@@ -602,7 +605,21 @@ const UI = {
 };
 
 const MissionLogic = {
-    goBack() { State.stage = 0; MissionView.render(); },
+    trackConfigChanges() {
+        State.hasUnsavedChanges = true;
+    },
+    goBack() {
+        // Check for unsaved changes in Configuration (stage 1) or Strategy (stage 2)
+        if (State.hasUnsavedChanges && (State.stage === 1 || State.stage === 2)) {
+            UI.confirm(`You have unsaved changes. Navigate away and discard changes?`, async () => {
+                // Reload original task data and navigate to Mission Control (stage 0)
+                await MissionLogic.openTask(State.taskId, 0);
+            });
+        } else {
+            State.stage = 0;
+            MissionView.render();
+        }
+    },
     applyCredential(sel) {
         const opt = sel.options[sel.selectedIndex];
         if (!opt.value) return;
@@ -624,15 +641,20 @@ const MissionLogic = {
             enable_uiux: document.getElementById('uiuxToggle').checked,
             generation_mode: mode
         };
+        console.log('[createNewTask] Token present:', !!State.token);
+        console.log('[createNewTask] Token value:', State.token ? State.token.substring(0, 20) + '...' : 'MISSING');
+        console.log('[createNewTask] localStorage token:', localStorage.getItem('token') ? 'present' : 'missing');
+        console.log('[createNewTask] Payload:', p);
         UI.toast('Initializing mission strategy...', 'info', 'init_mission');
         try {
             const res = await (await Auth.fetch('/tasks', { method: 'POST', body: JSON.stringify(p) })).json();
             State.taskId = res.task_id; State.plan = null; State.stage = 0; MissionView.render(); UI.toast('Task Dispatched to AI Planner', 'success');
         } catch (e) {
+            console.error('Task creation error:', e);
             UI.toast('Failed to create task: ' + e.message, 'error');
         }
     },
-    async openTask(tid) {
+    async openTask(tid, targetStage) {
         const t = await (await Auth.fetch(`/tasks/${tid}`)).json();
         State.taskId = t.id;
         State.plan = t.plan;
@@ -655,9 +677,10 @@ const MissionLogic = {
             enable_uiux: t.enable_uiux || true,
             generation_mode: t.generation_mode || 'fuzzy'
         };
-        State.hasChanges = false; // Reset change flag
-        // Always go to stage 1 (Configuration) when opening a task
-        State.stage = 1;
+        State.hasUnsavedChanges = false; // Reset changes when opening a task
+        // Go to target stage if specified, otherwise default to stage 1 (Configuration)
+        State.stage = targetStage || 1;
+        MissionView.render();
 
         // Load report history for any task that has started
         if (['running', 'completed', 'failed'].includes(t.status)) {
@@ -678,14 +701,18 @@ const MissionLogic = {
     },
     setStage(s) {
         if (State.taskId) {
-            const runningStates = ['planning', 'running', 'ready'];
-            if (runningStates.includes(State.taskStatus)) {
+            // Allow navigation when mission is NOT running (can navigate freely for pending/completed/failed)
+            const nonNavigableStates = ['running'];
+            if (nonNavigableStates.includes(State.taskStatus)) {
                 UI.toast(`Mission is ${State.taskStatus}, cannot change stage.`, 'warning');
                 return;
             }
-            // Prevent navigation if there are unsaved changes in Configuration view
-            if (State.hasChanges && s !== 1) {
-                UI.toast('Please save changes in Configuration first', 'warning');
+            // Check for unsaved changes in Configuration (stage 1) or Strategy (stage 2)
+            if (State.hasUnsavedChanges && (State.stage === 1 || State.stage === 2)) {
+                UI.confirm(`You have unsaved changes. Navigate away and discard changes?`, async () => {
+                    // Reload original task data to discard changes
+                    await MissionLogic.openTask(State.taskId, s);
+                });
                 return;
             }
             State.stage = s; MissionView.render();
@@ -714,19 +741,20 @@ const MissionLogic = {
             plan_data: State.plan,
             enable_uiux: enable_uiux
         };
-        
+
         UI.toast('Dispatching mission...', 'info', 'dispatching');
-        try { 
-            const res = await Auth.fetch(`/tasks/${State.taskId}/execute`, { 
-                method: 'POST', 
-                body: JSON.stringify(body) 
-            }); 
+        try {
+            const res = await Auth.fetch(`/tasks/${State.taskId}/execute`, {
+                method: 'POST',
+                body: JSON.stringify(body)
+            });
             if (res.ok) {
-                State.stage = 0; 
-                MissionView.render(); 
+                State.hasUnsavedChanges = false; // Reset changes on success
+                State.stage = 0; // Navigate to Mission Control
+                MissionView.render();
                 UI.toast('Mission Dispatched', 'success');
             }
-        } catch (e) { 
+        } catch (e) {
             console.error('Dispatch failed:', e);
             // Error toast is already shown by Auth.fetch
         }
@@ -735,77 +763,6 @@ const MissionLogic = {
             const res = await Auth.fetch(`/tasks/${tid}/replan`, { method: 'POST' });
             if (res.ok) { UI.toast('Triggered', 'success'); if (State.taskId === tid) { State.plan = null; State.stage = 2; MissionView.render(); this.connectWebSocket(tid); } else MissionView.loadDashboardData(); }
         });
-    },
-    // Check for configuration changes
-    checkConfigChanges() {
-        if (!State.originalTask) {
-            State.hasChanges = false;
-            return;
-        }
-
-        const urlInput = document.getElementById('urlInput');
-        const missionInput = document.getElementById('missionInput');
-        const goalInput = document.getElementById('goalInput');
-        const uiuxToggle = document.getElementById('uiuxToggle');
-        const publicToggle = document.getElementById('publicToggle');
-        const groupSelect = document.getElementById('groupSelect');
-        const credSelect = document.getElementById('credSelect');
-        const configMapSelect = document.getElementById('configMapSelect');
-
-        const current = {
-            url: urlInput ? urlInput.value : '',
-            mission: missionInput ? missionInput.value : '',
-            goal: goalInput ? goalInput.value : '',
-            enable_uiux: uiuxToggle ? uiuxToggle.checked : true,
-            is_public: publicToggle ? publicToggle.checked : false,
-            group_id: groupSelect ? parseInt(groupSelect.value) : null,
-            credential_id: credSelect ? (credSelect.value ? parseInt(credSelect.value) : null) : null,
-            config_map_id: configMapSelect ? (configMapSelect.value ? parseInt(configMapSelect.value) : null) : null
-        };
-
-        State.hasChanges = (
-            current.url !== State.originalTask.url ||
-            current.mission !== State.originalTask.mission ||
-            current.goal !== State.originalTask.goal ||
-            current.enable_uiux !== State.originalTask.enable_uiux ||
-            current.is_public !== State.originalTask.is_public ||
-            current.group_id !== State.originalTask.group_id ||
-            current.credential_id !== State.originalTask.credential_id ||
-            current.config_map_id !== State.originalTask.config_map_id
-        );
-
-        // Update button visibility without full re-render
-        const actionButtons = document.getElementById('config-action-buttons');
-        if (actionButtons) {
-            actionButtons.style.display = State.hasChanges ? 'none' : 'flex';
-            const restartBtn = document.getElementById('config-restart-button');
-            if (restartBtn) restartBtn.style.display = State.hasChanges ? 'flex' : 'none';
-        }
-    },
-    // Navigate to stages (only allowed if no changes)
-    goToStrategy() {
-        if (State.hasChanges) {
-            UI.toast('Please save changes first', 'warning');
-            return;
-        }
-        State.stage = 2;
-        MissionView.render();
-    },
-    goToExecution() {
-        if (State.hasChanges) {
-            UI.toast('Please save changes first', 'warning');
-            return;
-        }
-        State.stage = 3;
-        MissionView.render();
-    },
-    goToValidate() {
-        if (State.hasChanges) {
-            UI.toast('Please save changes first', 'warning');
-            return;
-        }
-        State.stage = 4;
-        MissionView.render();
     },
     // Re-start orchestration with changed config
     async restartOrchestration() {
@@ -835,6 +792,7 @@ const MissionLogic = {
                 method: 'POST',
                 body: JSON.stringify(p)
             })).json();
+            State.hasUnsavedChanges = false; // Reset changes on success
             State.plan = null;
             State.stage = 2;
             MissionView.render();
@@ -843,9 +801,19 @@ const MissionLogic = {
             UI.toast('Failed to restart: ' + e.message, 'error');
         }
     },
-    updateStep(index, val) { State.plan.steps[index].description = val; },
-    removeStep(index) { State.plan.steps.splice(index, 1); MissionView.render(); },
-    addStep() { if (!State.plan) State.plan = { steps: [] }; State.plan.steps.push({ description: "New step...", expected_result: "" }); MissionView.render(); },
+    updateStep(index, val) {
+        State.plan.steps[index].description = val;
+        State.hasUnsavedChanges = true;
+    },
+    removeStep(index) {
+        State.plan.steps.splice(index, 1);
+        MissionView.render();
+    },
+    addStep() {
+        if (!State.plan) State.plan = { steps: [] };
+        State.plan.steps.push({ description: "New step...", expected_result: "" });
+        MissionView.render();
+    },
     moveStep(index, dir) {
         const target = index + dir; if (target < 0 || target >= State.plan.steps.length) return;
         const temp = State.plan.steps[index]; State.plan.steps[index] = State.plan.steps[target]; State.plan.steps[target] = temp;
@@ -1070,27 +1038,41 @@ const Onboarding = {
     currentTabSteps: [],
     overlay: null, highlight: null, popup: null,
 
-    init() {
-        if (localStorage.getItem('onboarding_never_show')) return;
-        if (localStorage.getItem('onboarding_dismissed')) return;
+    async init() {
+        // Check server-side onboarding status
+        try {
+            const profile = await Auth.fetch('/user/profile').then(r => r.json());
+            if (profile.onboarding_dismissed) {
+                console.log('Onboarding dismissed on server, skipping');
+                return;
+            }
+        } catch (e) {
+            console.error('Failed to check onboarding status:', e);
+        }
+        // Server allows, start the tour
         setTimeout(() => this.start(), 1500);
     },
 
     start(steps = null) {
-        if (localStorage.getItem('onboarding_never_show')) return;
         this.currentIndex = 0;
         this.currentTabSteps = steps || this.steps;
         this.renderOverlay();
         this.showStep();
     },
 
-    startTabTour(tab) {
-        if (localStorage.getItem('onboarding_never_show')) return;
-        if (localStorage.getItem(`tour_done_${tab}`)) return;
+    async startTabTour(tab) {
+        // Check server-side onboarding status first
+        try {
+            const profile = await Auth.fetch('/user/profile').then(r => r.json());
+            if (profile.onboarding_dismissed) return;
+        } catch (e) { console.error(e); }
+        // Check tab-specific localStorage
+        const user = State.user || 'anonymous';
+        if (localStorage.getItem(`tour_done_${tab}_${user}`)) return;
         const steps = this.tabTours[tab];
         if (steps) {
             this.start(steps);
-            localStorage.setItem(`tour_done_${tab}`, 'true');
+            localStorage.setItem(`tour_done_${tab}_${user}`, 'true');
         }
     },
 
@@ -1160,14 +1142,34 @@ const Onboarding = {
     },
 
     prev() { if (this.currentIndex > 0) { this.currentIndex--; this.showStep(); } },
-    neverShow() { localStorage.setItem('onboarding_never_show', 'true'); this.end(); },
-    dismiss() { localStorage.setItem('onboarding_dismissed', 'true'); this.end(); },
+    async neverShow() {
+        console.log('Onboarding.neverShow: dismissing for user', State.user);
+        try {
+            await Auth.fetch('/user/onboarding/dismiss', { method: 'POST' });
+        } catch (e) {
+            console.error('Failed to dismiss onboarding:', e);
+        }
+        this.end();
+    },
+    async dismiss() {
+        console.log('Onboarding.dismiss: dismissing for user', State.user);
+        try {
+            await Auth.fetch('/user/onboarding/dismiss', { method: 'POST' });
+        } catch (e) {
+            console.error('Failed to dismiss onboarding:', e);
+        }
+        this.end();
+    },
     end() { if (this.overlay) { this.overlay.remove(); this.highlight.remove(); this.popup.remove(); this.overlay = null; } }
 };
 
 const Auth = {
     getHeaders() { return { 'Authorization': `Bearer ${State.token}`, 'Content-Type': 'application/json' }; },
     async fetch(url, options = {}) {
+        if (!State.token) {
+            UI.toast('Authentication required. Please log in again.', 'error');
+            throw new Error("No authentication token");
+        }
         const headers = { 'Authorization': `Bearer ${State.token}` };
         if (!(options.body instanceof FormData)) {
             headers['Content-Type'] = 'application/json';
@@ -1207,7 +1209,10 @@ const Auth = {
         if (adminSection) adminSection.style.display = isAdmin ? 'block' : 'none';
         MissionView.render();
     },
-    logout() { localStorage.clear(); window.location.href = "/static/login.html"; },
+    logout() {
+        localStorage.clear();
+        window.location.href = "/static/login.html";
+    },
     async checkAIServerStatus() {
         try {
             const res = await this.fetch('/health/ai-server', { skipToast: true });
@@ -1231,7 +1236,7 @@ const Auth = {
                 }
                 console.log("Auth Init:", { user: State.user, role: State.role });
                 this.showMainUI();
-                Onboarding.init();
+                Onboarding.init();  // Now async, checks server for onboarding status
                 this.checkAIServerStatus();
                 setInterval(() => this.checkAIServerStatus(), 10000);
             } catch (e) { console.error("Token Init Error:", e); this.logout(); }
