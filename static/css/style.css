@@ -195,17 +195,18 @@ tr:hover td { background: #fcfcfc; }
 .badge-orange { background: #fff7ed; color: #d97706; }
 
 /* Buttons */
-.btn { 
-    padding: 12px 20px; 
-    border-radius: var(--radius-md); 
-    border: none; 
-    cursor: pointer; 
-    font-weight: 600; 
-    font-size: 14px; 
-    display: inline-flex; 
-    align-items: center; 
-    gap: 8px; 
-    transition: 0.2s; 
+.btn {
+    padding: 12px 20px;
+    border-radius: var(--radius-md);
+    border: none;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: 0.2s;
 }
 .btn-blue { background: var(--primary); color: white; box-shadow: 0 4px 14px 0 var(--primary-glow); }
 .btn-blue:hover { transform: translateY(-1px); box-shadow: 0 6px 20px rgba(0, 112, 243, 0.4); }
