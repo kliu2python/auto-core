@@ -1404,13 +1404,34 @@ const Generator = {
 };
 
 const CaseArchive = {
-    view: 'missions', 
+    view: 'missions',
     page: 1,
     pageSize: 10,
     filters: { search: '', project: '', tag: '' },
 
     async load() {
         window.CaseArchive = CaseArchive;
+        // Restore state from localStorage
+        const savedState = localStorage.getItem('caseArchive_filters');
+        if (savedState) {
+            try {
+                const parsed = JSON.parse(savedState);
+                this.filters = {
+                    search: parsed.search || '',
+                    project: parsed.project || '',
+                    tag: parsed.tag || ''
+                };
+                this.view = parsed.view || 'missions';
+                this.page = parsed.page || 1;
+            } catch(e) {
+                this.filters = { search: '', project: '', tag: '' };
+                this.view = 'missions';
+                this.page = 1;
+            }
+        } else {
+            this.view = 'missions';
+            this.page = 1;
+        }
         const c = document.getElementById('tab-cases');
         c.innerHTML = `
             <div class="table-header-row">
@@ -1432,9 +1453,15 @@ const CaseArchive = {
     async switchView(v) {
         this.view = v;
         this.page = 1;
+        // Save state to localStorage
+        localStorage.setItem('caseArchive_filters', JSON.stringify({
+            ...this.filters,
+            view: this.view,
+            page: this.page
+        }));
         // Update tab styling immediately
         document.querySelectorAll('.header-nav-tabs .tab-link').forEach(btn => {
-            const isTarget = (v === 'missions' && btn.innerText.includes('Test Cases')) || 
+            const isTarget = (v === 'missions' && btn.innerText.includes('Test Cases')) ||
                              (v === 'legos' && btn.innerText.includes('Craft Space'));
             btn.classList.toggle('active', isTarget);
         });
@@ -1449,9 +1476,14 @@ const CaseArchive = {
             const endpoint = this.view === 'missions' ? '/cases' : '/lego/registry';
             const res = await Auth.fetch(endpoint);
             const data = await res.json();
-            if (this.view === 'missions') State.testCases = data;
+            if (this.view === 'missions') {
+                State.testCases = data;
+            }
             else State.registry = data;
-        } catch (e) { UI.toast('Failed to load library data', 'error'); }
+        } catch (e) {
+            console.error('[CaseArchive.list] Error:', e);
+            UI.toast('Failed to load library data', 'error');
+        }
     },
     render() {
         const container = document.getElementById('library-main-content');
@@ -1461,6 +1493,9 @@ const CaseArchive = {
     },
 
     renderTestCasesTable(container) {
+        // Check if we're doing an initial render or updating existing content
+        const isInitialRender = !container.querySelector('#case-table-body');
+
         let filtered = (State.testCases || []).filter(i => {
             const matchSearch = (i.name || "").toLowerCase().includes(this.filters.search.toLowerCase());
             const matchProject = !this.filters.project || i.group_name === this.filters.project;
@@ -1470,44 +1505,81 @@ const CaseArchive = {
 
         const total = filtered.length;
         const totalPages = Math.ceil(total / this.pageSize) || 1;
+
+        // Ensure page is within valid range
+        if (this.page > totalPages) this.page = totalPages;
+        if (this.page < 1) this.page = 1;
+
         const start = (this.page - 1) * this.pageSize;
         const paginated = filtered.slice(start, start + this.pageSize);
 
-        container.innerHTML = `
-            <div class="filter-bar">
-                <div class="filter-group">
-                    <input type="text" id="case-search" placeholder="Search name..." class="btn-outline btn-sm" value="${this.filters.search}" oninput="CaseArchive.setFilter('search', this.value)">
+        // Create table body content
+        const tableRows = paginated.length ? paginated.map(c => `
+            <tr class="${c.is_disabled ? 'status-disabled' : ''}">
+                <td><div style="font-weight:700">${c.name}</div><div style="font-size:11px; opacity:0.6">${c.url}</div></td>
+                <td><span class="badge badge-blue">${c.group_name}</span></td>
+                <td><div style="display:flex; flex-wrap:wrap; gap:4px">${(c.tags || []).map(t => `<span class="tag-badge">${t}</span>`).join('')}</div></td>
+                <td>
+                    <div style="display:flex; gap:6px">
+                        <button class="btn btn-blue btn-xs" onclick="CaseArchive.run('${c.id}')" title="Run Now" ${c.is_disabled ? 'disabled' : ''}><i data-lucide="play"></i></button>
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.loadToCanvas('${c.id}')" title="Edit Logic"><i data-lucide="edit-3"></i></button>
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.toggleStatus('${c.id}')" title="${c.is_disabled ? 'Enable' : 'Disable'}"><i data-lucide="${c.is_disabled ? 'eye' : 'eye-off'}"></i></button>
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewReports('${c.id}')" title="Execution Reports"><i data-lucide="file-text"></i></button>
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewHistory('${c.id}')" title="Audit History"><i data-lucide="history"></i></button>
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.editTags('${c.id}')" title="Tags"><i data-lucide="tag"></i></button>
+                        <button class="btn btn-outline btn-xs btn-danger" onclick="CaseArchive.deleteCase('${c.id}')" title="Delete"><i data-lucide="trash-2"></i></button>
+                    </div>
+                </td>
+            </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:40px; color:var(--text-muted)">No test cases yet.</td></tr>';
+
+        if (isInitialRender) {
+            // First render - create full structure
+            container.innerHTML = `
+                <div class="filter-bar">
+                    <div class="filter-group">
+                        <input type="text" id="case-search" placeholder="Search name..." class="btn-outline btn-sm" value="${this.filters.search}">
+                    </div>
+                    <div class="pagination-controls" style="margin-left:auto; display:flex; align-items:center; gap:12px">
+                        <button class="btn btn-outline btn-sm" onclick="CaseArchive.prevPage()"><i data-lucide="chevron-left"></i></button>
+                        <span style="font-size:12px; font-weight:700">${this.page} / ${totalPages}</span>
+                        <button class="btn btn-outline btn-sm" onclick="CaseArchive.nextPage()"><i data-lucide="chevron-right"></i></button>
+                    </div>
                 </div>
-                <div class="pagination-controls" style="margin-left:auto; display:flex; align-items:center; gap:12px">
+                <div class="card" style="padding:0; overflow:hidden">
+                    <table class="library-table">
+                        <thead><tr><th>Test Case Name</th><th>Project</th><th>Tags</th><th style="width:180px">Actions</th></tr></thead>
+                        <tbody id="case-table-body">
+                            ${tableRows}
+                        </tbody>
+                    </table>
+                </div>`;
+
+            // Add input listener after initial render
+            const searchInput = container.querySelector('#case-search');
+            if (searchInput) {
+                searchInput.addEventListener('input', (e) => {
+                    this.filters.search = e.target.value;
+                    this.page = 1;
+                    this.renderTestCasesTable(container);
+                });
+            }
+        } else {
+            // Update only the table body and pagination
+            const pagination = container.querySelector('.pagination-controls');
+            if (pagination) {
+                pagination.innerHTML = `
                     <button class="btn btn-outline btn-sm" onclick="CaseArchive.prevPage()"><i data-lucide="chevron-left"></i></button>
                     <span style="font-size:12px; font-weight:700">${this.page} / ${totalPages}</span>
                     <button class="btn btn-outline btn-sm" onclick="CaseArchive.nextPage()"><i data-lucide="chevron-right"></i></button>
-                </div>
-            </div>
-            <div class="card" style="padding:0; overflow:hidden">
-                <table class="library-table">
-                    <thead><tr><th>Test Case Name</th><th>Project</th><th>Tags</th><th style="width:180px">Actions</th></tr></thead>
-                    <tbody>
-                        ${paginated.length ? paginated.map(c => `
-                            <tr class="${c.is_disabled ? 'status-disabled' : ''}">
-                                <td><div style="font-weight:700">${c.name}</div><div style="font-size:11px; opacity:0.6">${c.url}</div></td>
-                                <td><span class="badge badge-blue">${c.group_name}</span></td>
-                                <td><div style="display:flex; flex-wrap:wrap; gap:4px">${(c.tags || []).map(t => `<span class="tag-badge">${t}</span>`).join('')}</div></td>
-                                <td>
-                                    <div style="display:flex; gap:6px">
-                                        <button class="btn btn-blue btn-xs" onclick="CaseArchive.run('${c.id}')" title="Run Now" ${c.is_disabled ? 'disabled' : ''}><i data-lucide="play"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.loadToCanvas('${c.id}')" title="Edit Logic"><i data-lucide="edit-3"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.toggleStatus('${c.id}')" title="${c.is_disabled ? 'Enable' : 'Disable'}"><i data-lucide="${c.is_disabled ? 'eye' : 'eye-off'}"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewReports('${c.id}')" title="Execution Reports"><i data-lucide="file-text"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewHistory('${c.id}')" title="Audit History"><i data-lucide="history"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.editTags('${c.id}')" title="Tags"><i data-lucide="tag"></i></button>
-                                        <button class="btn btn-outline btn-xs btn-danger" onclick="CaseArchive.deleteCase('${c.id}')" title="Delete"><i data-lucide="trash-2"></i></button>
-                                    </div>
-                                </td>
-                            </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:40px; color:var(--text-muted)">No test cases yet.</td></tr>'}
-                    </tbody>
-                </table>
-            </div>`;
+                `;
+            }
+
+            const tableBody = container.querySelector('#case-table-body');
+            if (tableBody) {
+                tableBody.innerHTML = tableRows;
+            }
+        }
+
         this.loadFilterOptions();
         lucide.createIcons({ props: { query: '#library-main-content' } });
     },
@@ -2139,16 +2211,46 @@ const CaseArchive = {
         const pSel = document.getElementById('global-filter-project');
         if (pSel) {
             pSel.innerHTML = '<option value="">All Projects</option>' + projects.map(p => `<option value="${p.name}" ${this.filters.project===p.name?'selected':''}>${p.name}</option>`).join('');
+            // Set the actual value to ensure the select element reflects the current filter
+            pSel.value = this.filters.project || '';
         }
     },
-    setFilter(k, v) { 
-        this.filters[k] = v; 
-        this.page = 1; 
-        this.render(); 
+    setFilter(k, v) {
+        this.filters[k] = v;
+        this.page = 1;
+        // Save state to localStorage for persistence across page reloads
+        localStorage.setItem('caseArchive_filters', JSON.stringify({
+            ...this.filters,
+            view: this.view,
+            page: this.page
+        }));
+        this.render();
         if (this.view === 'legos') this.renderRegistryList(document.getElementById('browser-search-input')?.value || '');
     },
-    nextPage() { this.page++; this.render(); },
-    prevPage() { if (this.page > 1) { this.page--; this.render(); } },
+    nextPage() {
+        const total = (this.view === 'missions' ? (State.testCases || []) : (State.registry || [])).length;
+        const totalPages = Math.ceil(total / this.pageSize) || 1;
+        if (this.page < totalPages) {
+            this.page++;
+            localStorage.setItem('caseArchive_filters', JSON.stringify({
+                ...this.filters,
+                view: this.view,
+                page: this.page
+            }));
+            this.render();
+        }
+    },
+    prevPage() {
+        if (this.page > 1) {
+            this.page--;
+            localStorage.setItem('caseArchive_filters', JSON.stringify({
+                ...this.filters,
+                view: this.view,
+                page: this.page
+            }));
+            this.render();
+        }
+    },
 
     async saveCanvas() {
         const projects = await (await Auth.fetch('/projects')).json();
