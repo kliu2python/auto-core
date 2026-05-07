@@ -1254,7 +1254,8 @@ const Auth = {
     },
     logout() {
         localStorage.clear();
-        window.location.href = "/static/login.html";
+        // Use replace() to prevent back button from returning to app
+        window.location.replace("/static/login.html");
     },
     async checkAIServerStatus() {
         try {
