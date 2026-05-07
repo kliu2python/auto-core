@@ -1417,14 +1417,29 @@ const CaseArchive = {
         if (savedState) {
             try {
                 const parsed = JSON.parse(savedState);
-                this.filters = {
-                    search: parsed.search || '',
-                    project: parsed.project || '',
-                    tag: parsed.tag || ''
-                };
-                this.view = parsed.view || 'missions';
-                this.page = parsed.page || 1;
+                // Support both old flat structure and new nested structure
+                if (parsed.filters) {
+                    // New nested structure
+                    this.filters = {
+                        search: parsed.filters?.search || '',
+                        project: parsed.filters?.project || '',
+                        tag: parsed.filters?.tag || ''
+                    };
+                    this.view = parsed.view || 'missions';
+                    this.page = parsed.page || 1;
+                } else {
+                    // Old flat structure - for backward compatibility
+                    this.filters = {
+                        search: parsed?.search || '',
+                        project: parsed?.project || '',
+                        tag: parsed?.tag || ''
+                    };
+                    this.view = parsed?.view || 'missions';
+                    this.page = parsed?.page || 1;
+                }
             } catch(e) {
+                console.warn('Failed to parse saved state, using defaults:', e);
+                localStorage.removeItem('caseArchive_filters');
                 this.filters = { search: '', project: '', tag: '' };
                 this.view = 'missions';
                 this.page = 1;
@@ -1455,11 +1470,12 @@ const CaseArchive = {
         this.view = v;
         this.page = 1;
         // Save state to localStorage
-        localStorage.setItem('caseArchive_filters', JSON.stringify({
-            ...this.filters,
+        const stateToSave = {
+            filters: { ...this.filters },
             view: this.view,
             page: this.page
-        }));
+        };
+        localStorage.setItem('caseArchive_filters', JSON.stringify(stateToSave));
         // Update tab styling immediately
         document.querySelectorAll('.header-nav-tabs .tab-link').forEach(btn => {
             const isTarget = (v === 'missions' && btn.innerText.includes('Test Cases')) ||
@@ -1561,6 +1577,12 @@ const CaseArchive = {
                 searchInput.addEventListener('input', (e) => {
                     this.filters.search = e.target.value;
                     this.page = 1;
+                    const stateToSave = {
+                        filters: { ...this.filters },
+                        view: this.view,
+                        page: this.page
+                    };
+                    localStorage.setItem('caseArchive_filters', JSON.stringify(stateToSave));
                     this.renderTestCasesTable(container);
                 });
             }
@@ -2220,11 +2242,12 @@ const CaseArchive = {
         this.filters[k] = v;
         this.page = 1;
         // Save state to localStorage for persistence across page reloads
-        localStorage.setItem('caseArchive_filters', JSON.stringify({
-            ...this.filters,
+        const stateToSave = {
+            filters: { ...this.filters },
             view: this.view,
             page: this.page
-        }));
+        };
+        localStorage.setItem('caseArchive_filters', JSON.stringify(stateToSave));
         this.render();
         if (this.view === 'legos') this.renderRegistryList(document.getElementById('browser-search-input')?.value || '');
     },
@@ -2233,22 +2256,24 @@ const CaseArchive = {
         const totalPages = Math.ceil(total / this.pageSize) || 1;
         if (this.page < totalPages) {
             this.page++;
-            localStorage.setItem('caseArchive_filters', JSON.stringify({
-                ...this.filters,
+            const stateToSave = {
+                filters: { ...this.filters },
                 view: this.view,
                 page: this.page
-            }));
+            };
+            localStorage.setItem('caseArchive_filters', JSON.stringify(stateToSave));
             this.render();
         }
     },
     prevPage() {
         if (this.page > 1) {
             this.page--;
-            localStorage.setItem('caseArchive_filters', JSON.stringify({
-                ...this.filters,
+            const stateToSave = {
+                filters: { ...this.filters },
                 view: this.view,
                 page: this.page
-            }));
+            };
+            localStorage.setItem('caseArchive_filters', JSON.stringify(stateToSave));
             this.render();
         }
     },
