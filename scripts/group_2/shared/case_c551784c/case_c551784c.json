@@ -1,0 +1,38 @@
+{
+  "case_id": "case_c551784c",
+  "goal": "fos_create_admin",
+  "url": "https://auto-core.qa.fortinet-us.com",
+  "group_id": 2,
+  "plan": {
+    "steps": [
+      {
+        "id": 1777993310948.7546,
+        "action": "fgt.login",
+        "params": {
+          "host": "10.160.13.190",
+          "username": "admin",
+          "password": "fortinet"
+        },
+        "thought": "Manually added step"
+      },
+      {
+        "id": 1777993311317.8706,
+        "action": "fgt.create_admin",
+        "params": {
+          "username": "auto_core111",
+          "password": "fortinet",
+          "accprofile": "super_admin"
+        },
+        "thought": "Manually added step"
+      },
+      {
+        "id": 1777993311758.0552,
+        "action": "fgt.logout",
+        "params": {},
+        "thought": "Manually added step"
+      }
+    ]
+  },
+  "credentials": {},
+  "created_at": "2026-05-05T15:03:05.650551"
+}

@@ -166,7 +166,6 @@ const UI = {
         const modal = document.getElementById('active-modal-overlay');
         if (modal) modal.remove();
     },
-<<<<<<< HEAD
     // Toggle password visibility
     togglePasswordVisibility(inputId, btn) {
         const input = document.getElementById(inputId);
@@ -177,7 +176,7 @@ const UI = {
         btn.innerHTML = isHidden
             ? '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/><line x1="2" y1="2" x2="22" y2="22"/></svg>'
             : '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
-=======
+    },
     copyToClipboard(text) {
         navigator.clipboard.writeText(text).then(() => {
             this.toast('Copied to clipboard!', 'success');
@@ -185,7 +184,6 @@ const UI = {
             console.error('Copy failed:', err);
             this.toast('Failed to copy', 'error');
         });
->>>>>>> 73d0e37 (v3.1: commit before the merge)
     },
     showImageDirect(url) {        const overlay = document.createElement('div');
         overlay.className = 'overlay';
@@ -2011,7 +2009,6 @@ const CaseArchive = {
                     <button class="btn btn-outline btn-sm" onclick="CaseArchive.prevPage()"><i data-lucide="chevron-left"></i></button>
                     <span style="font-size:12px; font-weight:700">${this.page} / ${totalPages}</span>
                     <button class="btn btn-outline btn-sm" onclick="CaseArchive.nextPage()"><i data-lucide="chevron-right"></i></button>
-<<<<<<< HEAD
                 `;
             }
             const tableBody = container.querySelector('#case-table-body');
@@ -2019,35 +2016,6 @@ const CaseArchive = {
                 tableBody.innerHTML = tableRows;
             }
         }
-=======
-                </div>
-            </div>
-            <div class="card" style="padding:0; overflow:hidden">
-                <table class="library-table">
-                    <thead><tr><th>Test Case Name</th><th>Project</th><th>Tags</th><th style="width:180px">Actions</th></tr></thead>
-                    <tbody>
-                        ${paginated.length ? paginated.map(c => `
-                            <tr class="${c.is_disabled ? 'status-disabled' : ''}">
-                                <td><div style="font-weight:700">${c.name}</div><div style="font-size:11px; opacity:0.6">${c.url}</div></td>
-                                <td><span class="badge badge-blue">${c.group_name}</span></td>
-                                <td><div style="display:flex; flex-wrap:wrap; gap:4px">${(c.tags || []).map(t => `<span class="tag-badge">${t}</span>`).join('')}</div></td>
-                                <td>
-                                    <div style="display:flex; gap:6px">
-                                        <button class="btn btn-blue btn-xs" onclick="CaseArchive.run('${c.id}')" title="Run Now"><i data-lucide="play"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewSource('${c.id}')" title="View Python Source"><i data-lucide="code"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.loadToCanvas('${c.id}')" title="Edit Logic"><i data-lucide="edit-3"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.toggleStatus('${c.id}')" title="${c.is_disabled ? 'Enable' : 'Disable'}"><i data-lucide="${c.is_disabled ? 'eye' : 'eye-off'}"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewReports('${c.id}')" title="Execution Reports"><i data-lucide="file-text"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.viewHistory('${c.id}')" title="Audit History"><i data-lucide="history"></i></button>
-                                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.editTags('${c.id}')" title="Tags"><i data-lucide="tag"></i></button>
-                                        <button class="btn btn-outline btn-xs btn-danger" onclick="CaseArchive.deleteCase('${c.id}')" title="Delete"><i data-lucide="trash-2"></i></button>
-                                    </div>
-                                </td>
-                            </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; padding:40px; color:var(--text-muted)">No test cases yet.</td></tr>'}
-                    </tbody>
-                </table>
-            </div>`;
->>>>>>> 73d0e37 (v3.1: commit before the merge)
         this.loadFilterOptions();
         lucide.createIcons({ props: { query: '#library-main-content' } });
     },

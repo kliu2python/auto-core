@@ -1,0 +1,37 @@
+{
+  "case_id": "case_8fbb1a73",
+  "goal": "fog_create_admin",
+  "url": "10.160.13.190",
+  "group_id": 1,
+  "plan": {
+    "steps": [
+      {
+        "id": 1777991291639.1743,
+        "action": "fgt.login",
+        "params": {
+          "host": "admin",
+          "username": "fortinet"
+        },
+        "thought": "Manually added step"
+      },
+      {
+        "id": 1777991292133.3716,
+        "action": "fgt.create_admin",
+        "params": {
+          "username": "auto_core111",
+          "password": "fortinet",
+          "accprofile": "super_admin"
+        },
+        "thought": "Manually added step"
+      },
+      {
+        "id": 1777991293019.6208,
+        "action": "fgt.logout",
+        "params": {},
+        "thought": "Manually added step"
+      }
+    ]
+  },
+  "credentials": {},
+  "created_at": "2026-05-05T14:29:20.589313"
+}

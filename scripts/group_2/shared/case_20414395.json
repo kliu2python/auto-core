@@ -1,0 +1,43 @@
+{
+  "case_id": "case_20414395",
+  "goal": "fgt_create_admin",
+  "url": "https://auto-core.qa.fortinet-us.com",
+  "group_id": 2,
+  "plan": {
+    "steps": [
+      {
+        "step_number": 1,
+        "description": "Authenticate to the Fortigate web portal using the provided credentials.",
+        "expected_result": "User is successfully logged in and the Fortigate dashboard is visible.",
+        "is_lego": true,
+        "step_type": "lego",
+        "lego_id": null,
+        "action_name": "web.login",
+        "params": {
+          "username": "admin",
+          "password": "fortinet",
+          "otp": ""
+        },
+        "id": 1777930295961.5078
+      },
+      {
+        "id": 1777930316859.7307,
+        "action": "fgt.create_admin",
+        "params": {
+          "username": "auto-test2",
+          "password": "fortinet",
+          "accprofile": "super_admin"
+        },
+        "thought": "Manually added step"
+      },
+      {
+        "id": 1777930321688.985,
+        "action": "fgt.logout",
+        "params": {},
+        "thought": "Manually added step"
+      }
+    ]
+  },
+  "credentials": {},
+  "created_at": "2026-05-05T05:09:56.606548"
+}

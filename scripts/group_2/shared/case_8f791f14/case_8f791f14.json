@@ -1,0 +1,30 @@
+{
+  "case_id": "case_8f791f14",
+  "goal": "FGT_login_positive_1",
+  "url": "https://auto-core.qa.fortinet-us.com",
+  "group_id": 2,
+  "plan": {
+    "steps": [
+      {
+        "id": 1778024834780.811,
+        "action": "fgt.login",
+        "params": {},
+        "thought": "Manually added step"
+      },
+      {
+        "id": 1778024846449.2896,
+        "action": "fgt.create_admin",
+        "params": {},
+        "thought": "Manually added step"
+      },
+      {
+        "id": 1778024867695.5525,
+        "action": "fgt.logout",
+        "params": {},
+        "thought": "Manually added step"
+      }
+    ]
+  },
+  "credentials": {},
+  "created_at": "2026-05-05T23:48:09.431289"
+}

@@ -64,7 +64,6 @@ class DockerManager:
                 existing_container.stop()
                 existing_container.remove(force=True)
         except docker.errors.NotFound:
-<<<<<<< HEAD
             pass  # Expected - no existing container
         except Exception as e:
             logger.warning(f"Error removing old container: {e}")
@@ -75,14 +74,13 @@ class DockerManager:
             host_path = str(REPORTS_DIR.absolute() / task_id)
             # Ensure host directory exists before mounting
             os.makedirs(host_path, exist_ok=True)
-
-=======
+            from app.core.config import APP_HOST_PATH, REPORTS_HOST_PATH, SCRIPTS_HOST_PATH
+            host_path = f"{REPORTS_HOST_PATH}/{task_id}"
+            # Ensure host directory exists before mounting
             from app.core.config import APP_HOST_PATH, REPORTS_HOST_PATH, SCRIPTS_HOST_PATH
             host_path = f"{REPORTS_HOST_PATH}/{task_id}"
             # Ensure host directory exists before mounting
             os.makedirs(str(REPORTS_DIR / task_id), exist_ok=True)
-            
->>>>>>> 73d0e37 (v3.1: commit before the merge)
             logger.info(f"Starting container: {container_name} with mount: {host_path}")
             return docker_sdk_client.containers.run(
                 IMAGE_NAME,
