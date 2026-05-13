@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-mobile"
+version = "0.1.0"
+description = "Remote CLI for centralized mobile-agent control plane"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Jiahao Liu"}]
+dependencies = [
+  "typer>=0.12.3",
+  "requests>=2.32.0",
+  "rich>=13.7.1"
+]
+
+[project.scripts]
+agent-mobile = "agent_mobile_cli.main:app"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
