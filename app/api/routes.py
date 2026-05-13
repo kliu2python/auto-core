@@ -1769,7 +1769,7 @@ async def task_websocket(websocket: WebSocket, task_id: str, token: str):
 
 # --- Admin Routes ---
 @router.get("/admin/users")
-async def admin_get_users(page: int = 1, page_size: int = 10, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def admin_get_users(page: int = 1, page_size: int = 8, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     if current_user.role != "admin":
         return {"total": 1, "items": [{"id": current_user.id, "username": current_user.username, "role": current_user.role, "groups": [{"id": g.id, "name": g.name} for g in current_user.groups]}]}
     
@@ -1782,7 +1782,7 @@ async def admin_get_users(page: int = 1, page_size: int = 10, db: Session = Depe
     }
 
 @router.get("/admin/groups/detail")
-async def admin_get_groups_detail(page: int = 1, page_size: int = 10, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def admin_get_groups_detail(page: int = 1, page_size: int = 8, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     check_admin(current_user)
     total = db.query(Group).count()
     groups = db.query(Group).offset((page - 1) * page_size).limit(page_size).all()
@@ -1803,7 +1803,7 @@ async def admin_delete_group(group_id: int, db: Session = Depends(get_db), curre
     return {"status": "success"}
 
 @router.get("/admin/tools")
-async def admin_list_tools(page: int = 1, page_size: int = 10, current_user: User = Depends(get_current_user)):
+async def admin_list_tools(page: int = 1, page_size: int = 8, current_user: User = Depends(get_current_user)):
     check_admin(current_user)
     # Mocking tool list based on existing tool files
     all_tools = [
@@ -2037,7 +2037,7 @@ async def admin_group_assets(group_id: int, db: Session = Depends(get_db), curre
 
 # --- Mobile Apps (Pre-defined) ---
 @router.get("/mobile/apps")
-async def list_mobile_apps(page: int = 1, page_size: int = 10, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def list_mobile_apps(page: int = 1, page_size: int = 8, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     from app.core.database import MobileApp
     total = db.query(MobileApp).count()
     apps = db.query(MobileApp).offset((page - 1) * page_size).limit(page_size).all()

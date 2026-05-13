@@ -14,7 +14,7 @@ let State = {
     user: localStorage.getItem('username') || null,
     role: localStorage.getItem('role'),
     token: localStorage.getItem('token'),
-    tasks: [], searchQuery: '', statusFilter: 'all', currentPage: 1, pageSize: 10,
+    tasks: [], searchQuery: '', statusFilter: 'all', currentPage: 1, pageSize: 8,
     adminUsersPage: 1, adminGroupsPage: 1, adminToolsPage: 1, adminMobileAppsPage: 1,
     dashboardTimer: null,
     allKnowledge: [],
@@ -135,22 +135,60 @@ const UI = {
             }
         };
     },
-    renderPagination(targetId, page, totalPages, onPageChange) {
+    renderPagination(targetId, page, totalPages, onPageChange, pageSize, onPageSizeChange, total) {
         const container = document.getElementById(targetId);
         if (!container) return;
-        if (totalPages <= 1) { container.innerHTML = ''; return; }
+        if (totalPages <= 1 && !onPageSizeChange) { container.innerHTML = ''; return; }
+        
+        const start = (page - 1) * pageSize + 1;
+        const end = Math.min(page * pageSize, total);
+
+        let statsHtml = '';
+        if (total !== undefined) {
+            statsHtml = `<span class="page-info" style="font-size:12px; color:var(--text-secondary)">Showing <strong>${start}-${end}</strong> of <strong>${total}</strong></span>`;
+        }
+
+        let pageSizeHtml = '';
+        if (onPageSizeChange && pageSize) {
+            pageSizeHtml = `
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <span style="font-size:12px; color:var(--text-muted)">Show:</span>
+                    <select id="${targetId}-size" class="btn btn-outline btn-xs" style="padding:2px 4px; height:24px; font-size:11px">
+                        <option value="5" ${pageSize == 5 ? 'selected' : ''}>5</option>
+                        <option value="8" ${pageSize == 8 ? 'selected' : ''}>8</option>
+                        <option value="10" ${pageSize == 10 ? 'selected' : ''}>10</option>
+                    </select>
+                </div>
+            `;
+        }
+
         container.innerHTML = `
-            <div class="pagination-controls" style="display:flex; align-items:center; gap:12px; justify-content: flex-end; padding: 10px;">
-                <button class="btn btn-outline btn-sm" id="${targetId}-prev" ${page <= 1 ? 'disabled' : ''}>
-                    <i data-lucide="chevron-left"></i>
-                </button>
-                <span style="font-size:12px; font-weight:700">${page} / ${totalPages}</span>
-                <button class="btn btn-outline btn-sm" id="${targetId}-next" ${page >= totalPages ? 'disabled' : ''}>
-                    <i data-lucide="chevron-right"></i>
-                </button>
+            <div class="pagination-controls" style="display:flex; align-items:center; width:100%; padding: 10px;">
+                <div style="display:flex; align-items:center; gap:24px; flex:1">
+                    ${statsHtml}
+                    ${pageSizeHtml}
+                </div>
+                <div style="display:flex; gap:8px; align-items:center">
+                    <button class="btn btn-outline btn-sm" id="${targetId}-prev" ${page <= 1 ? 'disabled' : ''}>
+                        <i data-lucide="chevron-left" style="width:14px; height:14px"></i>
+                    </button>
+                    <span style="font-size:12px; font-weight:700; min-width:40px; text-align:center">${page} / ${totalPages}</span>
+                    <button class="btn btn-outline btn-sm" id="${targetId}-next" ${page >= totalPages ? 'disabled' : ''}>
+                        <i data-lucide="chevron-right" style="width:14px; height:14px"></i>
+                    </button>
+                </div>
             </div>`;
+        
         container.querySelector(`#${targetId}-prev`).onclick = () => onPageChange(page - 1);
         container.querySelector(`#${targetId}-next`).onclick = () => onPageChange(page + 1);
+        
+        if (onPageSizeChange) {
+            const sizeSel = container.querySelector(`#${targetId}-size`);
+            if (sizeSel) {
+                sizeSel.onchange = (e) => onPageSizeChange(parseInt(e.target.value));
+            }
+        }
+
         lucide.createIcons({ props: { query: `#${targetId}` } });
     },
     modal(content) {
@@ -340,11 +378,14 @@ const UI = {
             <td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Open" onclick="MissionLogic.openTask('${t.id}')"><i data-lucide="external-link"></i></button>${(t.is_mine || State.role === 'admin') ? `<button class="btn btn-outline btn-icon-only" style="${t.is_public ? 'color:var(--primary); border-color:var(--primary); background:rgba(0,112,243,0.1)' : ''}" title="${t.is_public ? 'Unshare' : 'Share with Group'}" onclick="MissionLogic.shareTask('${t.id}', ${!t.is_public})"><i data-lucide="${t.is_public ? 'users-2' : 'share-2'}"></i></button>` : ''}${['ready','failed','planning'].includes(t.status) ? `<button class="btn btn-outline btn-icon-only" title="Regenerate" onclick="MissionLogic.replanTask('${t.id}')"><i data-lucide="rotate-cw"></i></button>` : ''}<button class="btn btn-red-outline btn-icon-only" title="Delete" onclick="MissionLogic.deleteTask('${t.id}')"><i data-lucide="trash-2"></i></button></div></td>
         </tr>`).join('');
         
-        pag.innerHTML = `<span class="page-info">Showing <strong>${start+1}-${end}</strong> of <strong>${total}</strong></span>
-            <div style="display:flex; gap:8px">
-                <button class="btn btn-outline btn-sm" onclick="State.currentPage--; MissionView.renderTable()" ${State.currentPage===1?'disabled':''}>Prev</button>
-                <button class="btn btn-outline btn-sm" onclick="State.currentPage++; MissionView.renderTable()" ${State.currentPage===totalPages?'disabled':''}>Next</button>
-            </div>`;
+        UI.renderPagination('task-pagination', State.currentPage, totalPages, (p) => {
+            State.currentPage = p;
+            this.renderTable();
+        }, State.pageSize, (s) => {
+            State.pageSize = s;
+            State.currentPage = 1;
+            this.renderTable();
+        }, total);
         lucide.createIcons({ props: { query: '#task-table-body' } });
     },
     renderCurrentStage() {
@@ -918,6 +959,21 @@ const MissionLogic = {
         } else {
             input.style.display = 'none';
             input.value = select.value;
+        }
+    },
+
+    cancelMobileConfig() {
+        UI.closeModal();
+        if (!State.pendingMobileConfig) {
+            const webRadio = document.querySelector('input[name="platformType"][value="web"]');
+            if (webRadio) {
+                webRadio.checked = true;
+                const urlInput = document.getElementById('urlInput');
+                if (urlInput) {
+                    urlInput.disabled = false;
+                    urlInput.placeholder = "http://...";
+                }
+            }
         }
     },
 
@@ -1822,7 +1878,7 @@ const Generator = {
 const CaseArchive = {
     view: 'missions',
     page: 1,
-    pageSize: 10,
+    pageSize: 8,
     filters: { search: '', project: '', tag: '' },
 
     async load() {
@@ -1971,11 +2027,7 @@ const CaseArchive = {
                     <div class="filter-group">
                         <input type="text" id="case-search" placeholder="Search name..." class="btn-outline btn-sm" value="${this.filters.search}">
                     </div>
-                    <div class="pagination-controls" style="margin-left:auto; display:flex; align-items:center; gap:12px">
-                        <button class="btn btn-outline btn-sm" onclick="CaseArchive.prevPage()"><i data-lucide="chevron-left"></i></button>
-                        <span style="font-size:12px; font-weight:700">${this.page} / ${totalPages}</span>
-                        <button class="btn btn-outline btn-sm" onclick="CaseArchive.nextPage()"><i data-lucide="chevron-right"></i></button>
-                    </div>
+                    <div id="case-pagination" style="margin-left:auto"></div>
                 </div>
                 <div class="card" style="padding:0; overflow:hidden">
                     <table class="library-table">
@@ -1985,6 +2037,15 @@ const CaseArchive = {
                         </tbody>
                     </table>
                 </div>`;
+
+            UI.renderPagination('case-pagination', this.page, totalPages, (p) => {
+                this.page = p;
+                this.renderTestCasesTable(container);
+            }, this.pageSize, (s) => {
+                this.pageSize = s;
+                this.page = 1;
+                this.renderTestCasesTable(container);
+            }, total);
 
             // Add input listener after initial render
             const searchInput = container.querySelector('#case-search');
@@ -2003,18 +2064,19 @@ const CaseArchive = {
             }
         } else {
             // Update only the table body and pagination
-            const pagination = container.querySelector('.pagination-controls');
-            if (pagination) {
-                pagination.innerHTML = `
-                    <button class="btn btn-outline btn-sm" onclick="CaseArchive.prevPage()"><i data-lucide="chevron-left"></i></button>
-                    <span style="font-size:12px; font-weight:700">${this.page} / ${totalPages}</span>
-                    <button class="btn btn-outline btn-sm" onclick="CaseArchive.nextPage()"><i data-lucide="chevron-right"></i></button>
-                `;
-            }
             const tableBody = container.querySelector('#case-table-body');
             if (tableBody) {
                 tableBody.innerHTML = tableRows;
             }
+            
+            UI.renderPagination('case-pagination', this.page, totalPages, (p) => {
+                this.page = p;
+                this.renderTestCasesTable(container);
+            }, this.pageSize, (s) => {
+                this.pageSize = s;
+                this.page = 1;
+                this.renderTestCasesTable(container);
+            }, total);
         }
         this.loadFilterOptions();
         lucide.createIcons({ props: { query: '#library-main-content' } });
@@ -3150,7 +3212,7 @@ const AdminPanel = {
         const apps = data.items;
         document.getElementById('admin-mobile-app-table-body').innerHTML = apps.map(a => `<tr><td><strong>${a.name}</strong></td><td><span class="badge ${a.platform==='android'?'badge-green':'badge-blue'}">${a.platform.toUpperCase()}</span></td><td><code style="font-size:12px">${a.package_id}</code></td><td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" onclick='window.AdminPanel.editMobileApp(${JSON.stringify(a).replace(/'/g, "&apos;")})'><i data-lucide="edit"></i></button><button class="btn btn-outline btn-icon-only btn-red-outline" onclick="window.AdminPanel.deleteMobileApp(${a.id}, '${a.name}')"><i data-lucide="trash-2"></i></button></div></td></tr>`).join('');
         lucide.createIcons({ props: { query: '#admin-mobile-app-table-body' } });
-        UI.renderPagination('admin-mobile-apps-pagination', State.adminMobileAppsPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminMobileAppsPage = p; this.renderMobileApps(); });
+        UI.renderPagination('admin-mobile-apps-pagination', State.adminMobileAppsPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminMobileAppsPage = p; this.renderMobileApps(); }, State.pageSize, (s) => { State.pageSize = s; State.adminMobileAppsPage = 1; this.renderMobileApps(); }, data.total);
     },
 
     async editMobileApp(app = null) {
@@ -3246,7 +3308,7 @@ const AdminPanel = {
         const users = data.items;
         document.getElementById('admin-user-table-body').innerHTML = users.map(u => `<tr><td><strong>${u.username}</strong></td><td><span class="badge ${u.role==='admin'?'badge-green':'badge-blue'}">${u.role}</span></td><td><div id="user-groups-${u.id}" style="display:flex; flex-wrap:wrap; gap:4px">${u.groups.map(g => `<span class="badge" style="background:#f1f5f9; color:#475569; padding:2px 8px">${g.name} ${u.username === State.user || State.role==='admin' ? `<span onclick="window.AdminPanel.removeUserFromGroup(${u.id}, ${g.id}, '${u.username}')" style="cursor:pointer; margin-left:4px; font-weight:800">&times;</span>` : ''}</span>`).join('')}</div></td><td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Role" onclick="window.AdminPanel.changeUserRole(${u.id}, '${u.username}', '${u.role}')"><i data-lucide="shield"></i></button><button class="btn btn-outline btn-icon-only" title="Password" onclick="window.AdminPanel.changeUserPassword(${u.id}, '${u.username}')"><i data-lucide="key"></i></button><button class="btn btn-outline btn-icon-only" title="Add Group" onclick="window.AdminPanel.manageUserGroups(${u.id}, '${u.username}')"><i data-lucide="plus-circle"></i></button>${u.username !== State.user && u.role !== 'admin' ? `<button class="btn btn-red-outline btn-icon-only" title="Delete User" onclick="window.AdminPanel.deleteUser(${u.id}, '${u.username}')"><i data-lucide="user-minus"></i></button>` : ''}</div></td></tr>`).join('');
         lucide.createIcons({ props: { query: '#admin-user-table-body' } });
-        UI.renderPagination('admin-users-pagination', State.adminUsersPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminUsersPage = p; this.renderUsers(); });
+        UI.renderPagination('admin-users-pagination', State.adminUsersPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminUsersPage = p; this.renderUsers(); }, State.pageSize, (s) => { State.pageSize = s; State.adminUsersPage = 1; this.renderUsers(); }, data.total);
     },
     async deleteUser(uid, uname) {
         UI.confirm(`Are you sure you want to delete user "${uname}"? This action cannot be undone.`, async () => {
@@ -3340,7 +3402,7 @@ const AdminPanel = {
                 </td>
             </tr>`).join('');
         lucide.createIcons({ props: { query: '#admin-group-table-body' } });
-        UI.renderPagination('admin-groups-pagination', State.adminGroupsPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminGroupsPage = p; this.renderGroups(); });
+        UI.renderPagination('admin-groups-pagination', State.adminGroupsPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminGroupsPage = p; this.renderGroups(); }, State.pageSize, (s) => { State.pageSize = s; State.adminGroupsPage = 1; this.renderGroups(); }, data.total);
     },
     async createGroup() {
         UI.prompt('Create New Group', [{ id: 'name', label: 'Group Name', type: 'text', placeholder: 'Enter name...' }], async (vals) => {
@@ -3410,7 +3472,7 @@ const ToolManagement = {
                     <td><span style="font-size:13px; color:var(--text-secondary)">${t.description}</span></td>
                     <td><span class="badge ${t.status==='active'?'badge-green':'badge-orange'}">${t.status.toUpperCase()}</span></td>
                 </tr>`).join('');
-            UI.renderPagination('admin-tools-pagination', State.adminToolsPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminToolsPage = p; this.render(); });
+            UI.renderPagination('admin-tools-pagination', State.adminToolsPage, Math.ceil(data.total / State.pageSize), (p) => { State.adminToolsPage = p; this.render(); }, State.pageSize, (s) => { State.pageSize = s; State.adminToolsPage = 1; this.render(); }, data.total);
         } catch (e) {
             tbody.innerHTML = `<tr><td colspan="3" style="text-align:center; padding:20px; color:var(--danger)">Failed to load tools: ${e.message}</td></tr>`;
         }
