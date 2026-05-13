@@ -1,6 +1,6 @@
 const HistoryTab = {
     page: 1,
-    pageSize: 10,
+    pageSize: 8,
     stats: null,
     tasks: [],
     viewMode: 'grouped', 
@@ -361,16 +361,14 @@ const HistoryTab = {
 
     renderPagination(total, pag) {
         const totalPages = Math.ceil(total / this.pageSize) || 1;
-        const start = (this.page - 1) * this.pageSize;
-        const end = Math.min(start + this.pageSize, total);
-
-        pag.innerHTML = `
-            <span class="page-info">Showing <strong>${start+1}-${end}</strong> of <strong>${total}</strong></span>
-            <div style="display:flex; gap:8px">
-                <button class="btn btn-outline btn-sm" onclick="HistoryTab.page--; HistoryTab.renderTable()" ${this.page===1?'disabled':''}>Prev</button>
-                <button class="btn btn-outline btn-sm" onclick="HistoryTab.page++; HistoryTab.renderTable()" ${this.page===totalPages?'disabled':''}>Next</button>
-            </div>
-        `;
+        UI.renderPagination('history-pagination', this.page, totalPages, (p) => {
+            this.page = p;
+            this.renderTable();
+        }, this.pageSize, (s) => {
+            this.pageSize = s;
+            this.page = 1;
+            this.renderTable();
+        }, total);
     },
 
     navigateToRunner() {
