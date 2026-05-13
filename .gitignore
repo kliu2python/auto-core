@@ -57,4 +57,5 @@ GEMINI.md
 skills-lock.json
 
 scripts/group_*/
-agent-mobile/
+ssl/*
+.playwright-cli/
