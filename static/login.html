@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LOGIN | AUTO CORE</title>
+    <link rel="icon" type="image/x-icon" href="/static/img/ai_automation.ico">
+    <link rel="stylesheet" href="/static/css/style.css">
+    <style>
+        body {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--background);
+            height: 100vh;
+            margin: 0;
+        }
+        .login-card {
+            background: var(--surface);
+            padding: 40px;
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow);
+            width: 100%;
+            max-width: 400px;
+            text-align: center;
+            border: 1px solid var(--border);
+            position: relative;
+        }
+        .login-card h2 { 
+            margin: 0 0 8px 0; 
+            color: var(--text-primary);
+            font-weight: 800;
+            letter-spacing: 1px;
+        }
+        .login-card p {
+            color: var(--text-secondary);
+            font-size: 14px;
+            margin-bottom: 32px;
+        }
+        .login-card input { 
+            width: 100%; 
+            margin-bottom: 16px; 
+        }
+        .login-card .btn-group { 
+            display: flex; 
+            gap: 12px; 
+            margin-top: 8px; 
+        }
+        .login-card .btn-group button { 
+            flex: 1; 
+        }
+    </style>
+</head>
+<body>
+    <div class="login-card">
+        <h2>AUTO CORE</h2>
+        <p>END-TO-END AUTOMATION AGENT</p>
+        <input type="text" id="username" placeholder="USERNAME">
+        <input type="password" id="password" placeholder="PASSWORD">
+        <div class="btn-group">
+            <button class="btn btn-blue" id="loginBtn">AUTHENTICATE</button>
+            <a href="/static/register.html" class="btn btn-outline" style="text-decoration: none; display: flex; align-items: center; justify-content: center;">SIGN UP</a>
+        </div>
+        <div id="error-msg" style="color: var(--danger); margin-top: 16px; font-size: 14px; display: none; text-align: left; padding: 12px; background: #fef2f2; border-radius: 6px; border: 1px solid #fee2e2;"></div>
+        <div style="position: absolute; bottom: 12px; right: 16px; font-size: 10px; color: #ffffff; font-weight: 700; opacity: 0.8;">v2.3</div>
+    </div>
+
+    <script src="/static/js/login.js?v=20260409_v1"></script>
+</body>
+</html>

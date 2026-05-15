@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AUTO CORE | End-to-End Automation Agent</title>
+    <link rel="icon" type="image/x-icon" href="/static/img/ai_automation.ico">
+    <link rel="stylesheet" href="/static/css/style.css?v=20260430_v3">
+    <!-- Lucide Icons for clean look -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        .assembly-step { height: 60px !important; min-height: 60px !important; border-radius: 8px !important; align-items: center !important; margin-bottom: 8px !important; }
+        .step-sidebar { width: 100px !important; flex-direction: row !important; height: 100% !important; padding: 0 10px !important; gap: 6px !important; }
+        .step-num { width: 26px !important; height: 26px !important; min-width: 26px !important; font-size: 13px !important; margin: 0 !important; border-radius: 6px !important; }
+        .step-action-desc { display: block !important; font-size: 10px !important; opacity: 0.7 !important; margin-top: 1px !important; }
+        .step-header { min-width: 150px !important; }
+        .step-btn { height: 32px !important; padding: 0 12px !important; font-size: 10px !important; }
+        .step-actions { min-width: 150px !important; }
+        .step-content { padding: 0 16px !important; gap: 15px !important; }
+
+        .step-actions { opacity: 1 !important; visibility: visible !important; display: flex !important; }
+        .step-btn {
+            padding: 8px 14px !important;
+            color: #ffffff !important;
+            background-color: #0070f3 !important;
+            border: 2px solid #0056b3 !important;
+            border-radius: 6px !important;
+            cursor: pointer !important;
+            display: flex !important;
+            align-items: center !important;
+            gap: 6px !important;
+            font-size: 11px !important;
+            font-weight: 900 !important;
+            opacity: 1 !important;
+            visibility: visible !important;
+        }
+        .step-btn i { width: 14px; height: 14px; stroke-width: 3px; color: white !important; }
+        .step-btn.delete { 
+            background-color: #ef4444 !important;
+            border-color: #b91c1c !important;
+        }
+        .step-btn:hover { background-color: #0056b3 !important; transform: scale(1.05); }
+        .step-btn.delete:hover { background-color: #b91c1c !important; }
+    </style>
+    <script>
+        if (!localStorage.getItem('token')) {
+            window.location.href = "/static/login.html";
+        }
+    </script>
+</head>
+<body>
+    <div id="main-layout" style="display: flex; height: 100vh; width: 100vw; overflow: hidden;">
+        <aside id="sidebar" class="sidebar-nav">
+            <div class="sidebar-brand">
+                <img src="/static/img/ai_automation.ico" class="logo-icon" style="width:24px; height:24px; object-fit:contain;">
+                <span class="brand-text">AUTO CORE</span>
+            </div>
+            
+            <nav class="sidebar-links">
+                <!-- Level 1: Test Cases -->
+                <div class="nav-group">
+                    <div class="nav-parent" onclick="UI.toggleNavGroup(this)">
+                        <i data-lucide="beaker"></i><span class="btn-text">Test Cases</span>
+                        <i data-lucide="chevron-down" class="group-arrow"></i>
+                    </div>
+                    <div class="nav-children">
+                        <button class="side-btn active" data-tab="tab-cases">
+                            <i data-lucide="library"></i><span class="btn-text">Automation Library</span>
+                        </button>
+                        <button class="side-btn" data-tab="tab-task">
+                            <i data-lucide="layout-template"></i><span class="btn-text">Generator</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Level 1: Runners -->
+                <div class="nav-group">
+                    <div class="nav-parent" onclick="UI.toggleNavGroup(this)">
+                        <i data-lucide="play-circle"></i><span class="btn-text">Runners</span>
+                        <i data-lucide="chevron-down" class="group-arrow"></i>
+                    </div>
+                    <div class="nav-children">
+                        <button class="side-btn" data-tab="tab-runners">
+                            <i data-lucide="play-circle"></i><span class="btn-text">Run Test</span>
+                        </button>
+                        <button class="side-btn" data-tab="tab-test-runs">
+                            <i data-lucide="list-checks"></i><span class="btn-text">Test Runs</span>
+                        </button>
+                        <button class="side-btn" data-tab="tab-history">
+                            <i data-lucide="history"></i><span class="btn-text">Mission History</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Level 1: Resources -->
+                <div class="nav-group">
+                    <div class="nav-parent" onclick="UI.toggleNavGroup(this)">
+                        <i data-lucide="database"></i><span class="btn-text">Resources</span>
+                        <i data-lucide="chevron-down" class="group-arrow"></i>
+                    </div>
+                    <div class="nav-children">
+                        <button class="side-btn" data-tab="tab-credentials">
+                            <i data-lucide="shield-check"></i><span class="btn-text">Credentials</span>
+                        </button>
+                        <button class="side-btn" data-tab="tab-knowledge">
+                            <i data-lucide="file-code"></i><span class="btn-text">ConfigMap</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Level 1: Settings -->
+                <div class="nav-group">
+                    <div class="nav-parent" onclick="UI.toggleNavGroup(this)">
+                        <i data-lucide="settings"></i><span class="btn-text">Settings</span>
+                        <i data-lucide="chevron-down" class="group-arrow"></i>
+                    </div>
+                    <div class="nav-children">
+                        <button class="side-btn" data-tab="tab-profile">
+                            <i data-lucide="user-cog"></i><span class="btn-text">Accounts</span>
+                        </button>
+                        <button class="side-btn" data-tab="tab-community">
+                            <i data-lucide="code-2"></i><span class="btn-text">API Request</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Admin Tools Section -->
+                <div class="admin-only" style="margin-top: 20px; opacity: 0.8;">
+                    <div style="font-size: 10px; font-weight: 800; color: #6b7280; padding: 0 16px 8px; letter-spacing: 1px;">ADMINISTRATION</div>
+                    <button class="side-btn" data-tab="tab-admin-users">
+                        <i data-lucide="users"></i><span class="btn-text">User Management</span>
+                    </button>
+                    <button class="side-btn" data-tab="tab-admin-groups" onclick="CaseArchive.switchTab('tab-admin-groups'); AdminPanel.load('groups')">
+                        <i data-lucide="layers"></i><span class="btn-text">Group Management</span>
+                    </button>
+                    <button class="side-btn" data-tab="tab-admin-mobile-apps" onclick="CaseArchive.switchTab('tab-admin-mobile-apps'); AdminPanel.load('mobile-apps')">
+                        <i data-lucide="smartphone"></i><span class="btn-text">Mobile Apps</span>
+                    </button>
+                    <button class="side-btn" data-tab="tab-admin-logs" onclick="CaseArchive.switchTab('tab-admin-logs'); AdminPanel.load('logs')">
+                        <i data-lucide="terminal"></i><span class="btn-text">Log Center</span>
+                    </button>
+                    <button class="side-btn" data-tab="tab-admin-tools">
+                        <i data-lucide="wrench"></i><span class="btn-text">Tool Management</span>
+                    </button>
+                </div>
+            </nav>
+
+            <div class="sidebar-separator"></div>
+            
+            <div class="sidebar-status-container">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span id="ai-status-dot" class="status-dot" title="Checking AI Server..."></span>
+                    <span id="ai-status-text" class="status-label">AI Server Status</span>
+                </div>
+            </div>
+
+            <div class="sidebar-footer">
+                <div class="user-profile-box">
+                    <div id="user-display">
+                        <i data-lucide="user"></i>
+                        <span class="user-name">ljiahao</span>
+                    </div>
+                </div>
+                <div class="footer-actions">
+                    <button class="logout-btn" onclick="Auth.logout()">
+                        <i data-lucide="log-out"></i>
+                        <span>Sign Out</span>
+                    </button>
+                </div>
+                <div style="text-align: center; margin-top: 12px; font-size: 10px; color: #ffffff; font-weight: 700; opacity: 0.7;">v2.3</div>
+            </div>
+        </aside>
+
+        <main class="main-workspace">
+            <div id="mission-viewport" class="tab-content">
+                <!-- Specialized dynamic regions to prevent full-page flashes -->
+                <div id="mission-header"></div>
+                <div id="mission-body"></div>
+                <div id="mission-footer"></div>
+            </div>
+            <section id="tab-runners" class="tab-content"></section>
+            <section id="tab-test-runs" class="tab-content"></section>
+            <section id="tab-history" class="tab-content"></section>
+            <section id="tab-knowledge" class="tab-content"></section>
+            <section id="tab-credentials" class="tab-content"></section>
+            <section id="tab-cases" class="tab-content active"></section>
+            <section id="tab-community" class="tab-content"></section>
+            <section id="tab-profile" class="tab-content"></section>
+            <section id="tab-admin-users" class="tab-content"></section>
+            <section id="tab-admin-groups" class="tab-content"></section>
+            <section id="tab-admin-mobile-apps" class="tab-content"></section>
+            <section id="tab-admin-logs" class="tab-content"></section>
+            <section id="tab-admin-tools" class="tab-content"></section>
+        </main>
+    </div>
+
+    <script src="/static/js/app.js?v=20260501_v2"></script>
+    <script src="/static/js/runners.js?v=2"></script>
+    <script src="/static/js/test_runs.js?v=2"></script>
+    <script src="/static/js/history.js?v=1"></script>
+    <div id="toast-container"></div>
+</body>
+</html>

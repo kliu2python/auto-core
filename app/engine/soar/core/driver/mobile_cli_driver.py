@@ -1,0 +1,228 @@
+import json
+import base64
+import asyncio
+import logging
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, List
+
+from app.engine.soar.core.driver.base import BaseDriver
+from app.engine.docker_executor import DockerManager
+from app.core.config import REPORTS_DIR, MOBILE_API_URL
+
+logger = logging.getLogger("MobileCLIDriver")
+logger.setLevel(logging.INFO)
+
+class MobileCLIDriver(BaseDriver):
+    def __init__(self, task_id: str, on_step: Optional[Callable] = None):
+        self.task_id = task_id
+        self._session_id = f"mobile-cli-{task_id}"
+        self.on_step = on_step
+        self.timeline = []
+        self.start_ts = time.time()
+        self.report_dir = REPORTS_DIR / task_id
+        self.action_counter = 0
+        self._lock = asyncio.Lock()
+        self.current_lego = None
+
+    @property
+    def session_id(self) -> str: return self._session_id
+
+    async def run_cmd(self, cmd: str) -> str:
+        async with self._lock:
+            res = DockerManager.run_command(self.task_id, f"agent-mobile {cmd}")
+            # Track execution logs in the centralized log center
+            logger.info(f"[MobileCLI:{self.task_id}] Command: {cmd}")
+            for line in res.splitlines():
+                if line.strip():
+                    logger.info(f"[MobileCLI:{self.task_id}] Output: {line.strip()}")
+
+            # The CLI might return error messages that we need to catch
+            if "Error:" in res or "✗" in res or "exception" in res.lower():
+                raise RuntimeError(f"Mobile CLI action failed: {res}")
+            return res.strip()
+
+    def _log_action(self, action: str, params: dict, start_ts: Optional[float] = None):
+        ts = start_ts if start_ts is not None else time.time()
+        elapsed = ts - self.start_ts
+        self.timeline.append({
+            "action": action,
+            "params": {k: v for k, v in params.items()},
+            "timestamp": round(max(0, elapsed), 2),
+            "lego": self.current_lego
+        })
+        try: (self.report_dir / "execution_timeline.json").write_text(json.dumps(self.timeline, indent=2))
+        except: pass
+
+    async def _push_live_update(self, action: str, extra: Optional[Dict[str, Any]] = None):
+        self.action_counter += 1
+        try:
+            img_bytes = await self.get_screenshot()
+            if not img_bytes: return
+            
+            (self.report_dir / f"live_{self.action_counter}.png").write_bytes(img_bytes)
+            
+            payload = {
+                "task_id": self.task_id,
+                "status": "running",
+                "action": action,
+                "screenshot": base64.b64encode(img_bytes).decode('utf-8')
+            }
+            if self.current_lego:
+                payload["plan_step_desc"] = f"Executing mobile block: {self.current_lego}"
+                payload["is_internal"] = True
+
+            if extra: payload.update(extra)
+            if self.on_step: await self.on_step(payload)
+        except Exception as e:
+            logger.error(f"Live update failed: {e}")
+
+    async def connect(self, platform_config: Dict[str, Any]):
+        """Initializes the agent-mobile CLI configuration and connection."""
+        logger.info(f"Initializing MobileCLIDriver for task {self.task_id}...")
+        
+        # 1. Setup profile (mocking a local profile for the container)
+        api_url = platform_config.get("api_url", MOBILE_API_URL).rstrip("/")
+        # The /grid suffix is for Appium Hub, not the Control Plane API
+        if api_url.endswith("/grid"):
+            api_url = api_url[:-5].rstrip("/")
+
+        await self.run_cmd(f"profile create task_profile --api {api_url}")
+        await self.run_cmd("profile use task_profile")
+        
+        # 2. Configure connection defaults
+        provider = platform_config.get("provider", "gads")
+        server_url = platform_config.get("server_url")
+        if not server_url and provider == "gads":
+            # Default Appium hub is usually at /grid under the same host
+            server_url = f"{api_url}/grid" if api_url.startswith("http") else "https://devicehub.qa.fortinet-us.com/grid"
+        
+        platform = platform_config.get("platform", "android")
+        udid = platform_config.get("udid") or platform_config.get("device_id")
+        
+        if not server_url or not udid:
+             logger.warning(f"Mobile connection settings are incomplete: server_url={server_url}, platform={platform}, udid={udid}")
+        else:
+            await self.run_cmd(f"connection set --server-url {server_url} --platform {platform} --udid {udid}")
+        
+        # 3. Context selection
+        owner = platform_config.get("owner", "agent-1")
+        pool = platform_config.get("pool", "gads")
+        await self.run_cmd(f"use --owner {owner} --pool {pool} --provider {provider} --device {udid}")
+        
+        # 4. Optional App Installation
+        local_app = platform_config.get("local_app_path")
+        if local_app:
+            logger.info(f"Installing app from {local_app}...")
+            try:
+                await self.run_cmd(f"install {local_app}")
+            except Exception as e:
+                logger.error(f"Installation failed: {e}")
+                # We don't necessarily want to crash if it's already installed or other minor issues
+        
+        logger.info("Mobile CLI environment ready.")
+
+    async def navigate(self, app_package_or_url: str, extra: Optional[Dict[str, Any]] = None) -> None:
+        # agent-mobile doesn't have a direct 'open app' yet, but snapshot usually triggers session
+        # We can also use deep links if it's a URL
+        await self.run_cmd("snapshot")
+        self._log_action("navigate", {"target": app_package_or_url})
+        await self._push_live_update(f"Session started for {app_package_or_url}", extra=extra)
+
+    async def click(self, locator: str, extra: Optional[Dict[str, Any]] = None) -> None:
+        start_ts = time.time()
+        await self.run_cmd(f"tap {locator}")
+        self._log_action("click", {"locator": locator}, start_ts=start_ts)
+        await self._push_live_update(f"Tapped {locator}", extra=extra)
+
+    async def type(self, locator: str, text: str, clear: bool = True, extra: Optional[Dict[str, Any]] = None) -> None:
+        start_ts = time.time()
+        flag = "--clear-first" if clear else ""
+        safe_text = text.replace('"', '\\"')
+        await self.run_cmd(f"type {locator} \"{safe_text}\" {flag}")
+        self._log_action("type", {"locator": locator, "text": text}, start_ts=start_ts)
+        await self._push_live_update(f"Typed in {locator}", extra=extra)
+
+    async def scroll_to(self, direction: str, extra: Optional[Dict[str, Any]] = None) -> None:
+        await self.run_cmd(f"scroll --direction {direction}")
+        self._log_action("scroll", {"direction": direction})
+        await self._push_live_update(f"Scrolled {direction}", extra=extra)
+
+    async def get_snapshot(self) -> str:
+        """Returns the accessibility tree snapshot."""
+        # agent-mobile snapshot returns a readable text format by default
+        return await self.run_cmd("snapshot")
+
+    async def get_screenshot(self) -> bytes:
+        mnt_path = f"/app/reports/{self.task_id}/mobile_snap.png"
+        host_snap = self.report_dir / "mobile_snap.png"
+        
+        await self.run_cmd(f"screenshot --out \"{mnt_path}\"")
+        
+        # Ensure file exists and is pulled
+        if host_snap.exists():
+            return host_snap.read_bytes()
+            
+        # Fallback to direct container pull if mount is slow
+        try:
+            DockerManager.get_file_from_container(self.task_id, mnt_path, host_snap)
+            return host_snap.read_bytes()
+        except:
+            return b""
+
+    # BaseDriver interface implementations
+    async def find(self, locator: str, timeout: int = 10) -> Any:
+        # agent-mobile show ref will fail if not found
+        try:
+            await self.run_cmd(f"show {locator}")
+            return True
+        except:
+            return False
+
+    async def find_by_text(self, text: str, exact: bool = True, timeout: int = 10) -> Any:
+        # Not directly supported via CLI show, but we can check snapshot
+        snap = await self.get_snapshot()
+        return text in snap
+
+    async def is_visible(self, locator: str, timeout: Optional[int] = None) -> bool:
+        return await self.find(locator)
+
+    async def get_text(self, locator: str) -> str:
+        res = await self.run_cmd(f"show {locator} --json")
+        try:
+            data = json.loads(res)
+            return data.get("text") or data.get("label") or ""
+        except:
+            return ""
+
+    async def get_attribute(self, locator: str, attr: str) -> str:
+        res = await self.run_cmd(f"show {locator} --json")
+        try:
+            data = json.loads(res)
+            return str(data.get(attr, ""))
+        except:
+            return ""
+
+    async def execute_script(self, script: str, *args: Any) -> Any: pass
+    async def get_url(self) -> str: return "mobile-app"
+    async def refresh(self) -> None: await self.run_cmd("snapshot")
+    async def back(self) -> None: pass
+    async def get_viewport_size(self) -> Dict[str, int]: return {"width": 1080, "height": 1920}
+
+    async def wait_until(self, pr: Callable, timeout: int = None) -> bool:
+        st = time.time()
+        to = (timeout or 10000) / 1000
+        while time.time() - st < to:
+            if await asyncio.to_thread(pr): return True
+            await asyncio.sleep(0.5)
+        return False
+
+    def quit(self) -> None: DockerManager.stop_container(self.task_id)
+
+    # Stubs
+    async def switch_to_frame(self, locator: Optional[str] = None) -> None: pass
+    async def switch_to_window(self, handle: str) -> None: pass
+    async def wait_for_condition(self, cond: Any, timeout: int = None) -> Any: pass
+    async def shadow_click(self, host: str, inner: str) -> None: pass
+    async def scroll_into_view(self, locator: str, extra: Optional[Dict[str, Any]] = None) -> None:
+        await self.run_cmd(f"scroll --direction down") # Simplified
