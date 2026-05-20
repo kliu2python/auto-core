@@ -46,6 +46,11 @@ RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
 # Install agent-browser CLI
 RUN npm install -g agent-browser
 
+# Install agent-mobile CLI from private repo
+RUN pip install agent-mobile --index-url https://git14.qa.fortinet-us.com/api/v4/projects/248/packages/pypi/simple
+ARG AGENT_MOBILE_API_BASE_URL=http://10.160.13.117:8080
+RUN printf '%s\n' "${AGENT_MOBILE_API_BASE_URL}" | agent-mobile init
+
 WORKDIR /app
 
 # Ensure we have the same environment as the host
@@ -55,10 +60,6 @@ RUN playwright install chromium
 
 # Copy the tools and make sure they are accessible
 COPY app /app/app
-COPY agent-mobile /app/agent-mobile
-
-# Install agent-mobile CLI in editable mode
-RUN pip install -e /app/agent-mobile
 
 # Set PYTHONPATH to allow importing from the root
 ENV PYTHONPATH=/app

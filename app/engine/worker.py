@@ -20,6 +20,14 @@ from app.core.logging_config import task_id_var
 logger = logging.getLogger("Worker")
 logger.setLevel(logging.INFO)
 
+def _execution_video_url(task_id: str) -> Optional[str]:
+    """Return the report video URL for web or mobile recordings if present."""
+    for filename in ("execution.webm", "execution.mp4"):
+        video_file = REPORTS_DIR / task_id / filename
+        if video_file.exists():
+            return f"/reports/{task_id}/{filename}"
+    return None
+
 def _normalize_precise_script_for_async_playwright(source: str) -> str:
     """Upgrade older generated lego scripts away from sync Playwright loop nesting."""
     if (
@@ -185,13 +193,17 @@ def execute_automation_task(task_id):
                 goal=t.goal,
                 plan=json.loads(t.plan) if t.plan else None,
                 platform=platform,
+                platform_config=t.platform_config,
                 enable_uiux=t.enable_uiux
             )
             
             t.status = "completed"
             t.finished_at = datetime.utcnow()
+            video_url = _execution_video_url(task_id)
+            if video_url:
+                t.video_url = video_url
             db.commit()
-            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "completed", "task_id": task_id}))
+            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "completed", "task_id": task_id, "video_url": video_url}))
             
         except Exception as e:
             logger.error(f"Mission failed: {str(e)}")
@@ -201,6 +213,9 @@ def execute_automation_task(task_id):
                 t.status = "failed"
                 t.failure_reason = str(e)
                 t.finished_at = datetime.utcnow()
+                video_url = _execution_video_url(task_id)
+                if video_url:
+                    t.video_url = video_url
                 db.commit()
             redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e)}))
         finally:
@@ -281,7 +296,6 @@ def execute_test_case_task(run_id: str):
                 logger.warning(f"Allure report generation failed for {run_id}: {report_output[-1000:]}")
         run.finished_at = datetime.utcnow()
         db.commit()
-        
         final_event = {
             "status": run.status, 
             "run_id": run_id, 
@@ -490,17 +504,16 @@ def execute_automation_task(task_id):
             
             db = SessionLocal()
             t = db.query(Task).filter(Task.id == task_id).first()
+            video_url = _execution_video_url(task_id)
             if t: 
                 t.status = "completed"
                 t.finished_at = datetime.utcnow()
-                # Update video_url if file exists
-                video_file = REPORTS_DIR / task_id / "execution.webm"
-                if video_file.exists():
-                    t.video_url = f"/reports/{task_id}/execution.webm"
+                if video_url:
+                    t.video_url = video_url
                 db.commit()
             db.close()
             
-            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "completed", "task_id": task_id}))
+            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "completed", "task_id": task_id, "video_url": video_url}))
             logger.info("Execution sequence complete.")
         except Exception as e:
             import traceback
@@ -512,6 +525,9 @@ def execute_automation_task(task_id):
                 t.status = "failed"
                 t.failure_reason = f"{str(e)}\n{error_details}"
                 t.finished_at = datetime.utcnow()
+                video_url = _execution_video_url(task_id)
+                if video_url:
+                    t.video_url = video_url
                 db_err.commit()
             db_err.close()
             redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e)}))

@@ -17,7 +17,7 @@ from app.engine.agent.planner import Planner
 from app.engine.docker_executor import DockerManager
 from app.engine.soar.registry import registry
 from app.core.database import Task, SessionLocal
-from app.core.config import REPORTS_DIR
+from app.core.config import REPORTS_DIR, load_prompt
 
 logger = logging.getLogger("StreamingSupervisor")
 
@@ -65,7 +65,7 @@ class StreamingSupervisor:
             # 2. Save Final Metadata
             (self.report_dir / "metadata.json").write_text(json.dumps(self.metadata, indent=2))
             
-            # 3. Stop and Pull Video (Web only)
+            # 3. Stop and save recording
             if isinstance(driver, PlaywrightDriver):
                 await driver.run_cmd("record stop")
                 await asyncio.sleep(2)
@@ -73,6 +73,11 @@ class StreamingSupervisor:
                     DockerManager.get_file_from_container(self.task_id, video_path, self.report_dir / "execution.webm")
                 except Exception as ve:
                     logger.warning(f"Failed to pull video: {ve}")
+            elif isinstance(driver, MobileCLIDriver):
+                try:
+                    await driver.stop_recording()
+                except Exception as ve:
+                    logger.warning(f"Failed to save mobile recording: {ve}")
 
             # 4. Final UI/UX
             if self.uiux_tasks:
@@ -193,6 +198,9 @@ class StreamingSupervisor:
                     driver = AppiumDriver(self.task_id, caps, executor_url, on_step=self.on_step)
                     await driver.connect()
 
+                if isinstance(driver, MobileCLIDriver):
+                    await driver.start_recording()
+
                 if url: await driver.navigate(url)
 
             # PHASE 1: Plan Execution
@@ -228,7 +236,7 @@ class StreamingSupervisor:
                              "screenshot": base64.b64encode(await driver.get_screenshot()).decode('utf-8')
                          })
                     
-                    if action_name == "core.web.custom_action":
+                    if action_name in ["core.web.custom_action", "core.custom_action"]:
                         await self._run_dynamic_step(params.get("goal", goal), i, driver, email_creds, enable_uiux, language, execution_start)
                     else:
                         await registry.execute(action_name, driver, **params)
@@ -253,7 +261,10 @@ class StreamingSupervisor:
             if driver: await self._save_assets(driver, video_container_path)
             raise e
         finally:
-            DockerManager.stop_container(self.task_id)
+            if driver:
+                driver.quit()
+            else:
+                DockerManager.stop_container(self.task_id)
 
     async def _run_dynamic_step(self, step_goal: str, step_idx: int, driver: Any, email_creds, enable_uiux, language, execution_start):
         max_actions = 10
@@ -268,13 +279,15 @@ class StreamingSupervisor:
             else:
                 snapshot = await driver.get_snapshot()
             
+            knowledge = load_prompt("agent_mobile.md") if isinstance(driver, MobileCLIDriver) else ""
+
             decision = await self.thinker.call(
                 img_bin=img_before,
                 step_desc=step_goal,
                 feedback=last_feedback,
                 history=self.history,
                 banned=self.banned_actions,
-                knowledge="",
+                knowledge=knowledge,
                 snapshot=snapshot,
                 credentials=email_creds
             )
@@ -403,4 +416,3 @@ class StreamingSupervisor:
                 raise RuntimeError(f"Aborting: Stuck for {consecutive_stuck} actions without progress on goal: {step_goal}")
 
             if a == max_actions - 1: raise RuntimeError(f"Goal not met after {max_actions} actions: {step_goal}")
-

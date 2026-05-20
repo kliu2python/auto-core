@@ -23,7 +23,21 @@ RUN apt-get update && apt-get install -y \
     libcairo2 \
     libasound2 \
     curl \
+    gnupg \
     && rm -rf /var/lib/apt/lists/*
+
+# Install Node.js
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && apt-get install -y nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install agent-browser CLI
+RUN npm install -g agent-browser
+
+# Install agent-mobile CLI for device availability checks in the API server
+RUN pip install agent-mobile --index-url https://git14.qa.fortinet-us.com/api/v4/projects/248/packages/pypi/simple
+ARG AGENT_MOBILE_API_BASE_URL=http://10.160.13.117:8080
+RUN printf '%s\n' "${AGENT_MOBILE_API_BASE_URL}" | agent-mobile init
 
 WORKDIR /app
 

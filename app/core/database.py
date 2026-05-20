@@ -226,6 +226,17 @@ class MobileApp(Base):
     platform = Column(String) # android, ios
     created_at = Column(DateTime, default=datetime.utcnow)
 
+class MobileResourceLock(Base):
+    __tablename__ = "mobile_resource_locks"
+    id = Column(Integer, primary_key=True, index=True)
+    resource_id = Column(String, index=True) # udid or pod_name
+    task_id = Column(String, index=True, nullable=True) # task_xxxx
+    run_id = Column(String, index=True, nullable=True)  # run_xxxx
+    user_id = Column(Integer, ForeignKey("users.id"))
+    locked_at = Column(DateTime, default=datetime.utcnow)
+    
+    user = relationship("User")
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
     id = Column(Integer, primary_key=True, index=True)

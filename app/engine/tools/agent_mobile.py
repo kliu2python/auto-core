@@ -28,6 +28,12 @@ def run_mobile_cli(task_id: str, cmd: str) -> str:
         full_cmd = f"agent-mobile {cmd}"
         logger.info(f"[Mobile:{task_id}] Executing CLI: {full_cmd}")
         result = DockerManager.run_command(task_id, full_cmd)
+        
+        # Track execution output in the log center
+        for line in result.splitlines():
+            if line.strip():
+                logger.info(f"[Mobile:{task_id}] CLI Output: {line.strip()}")
+                
         return result
     except Exception as e:
         logger.error(f"[Mobile:{task_id}] CLI Error: {str(e)}")

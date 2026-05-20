@@ -14,6 +14,8 @@ class Planner:
         platform_info = f"Platform: {platform}"
         if platform_config:
             platform_info += f"\nConfiguration: {platform_config}"
+        if platform != "web":
+            platform_info += f"\n\nMobile CLI Usage:\n{load_prompt('agent_mobile.md')}"
         
         project_name = "General"
         

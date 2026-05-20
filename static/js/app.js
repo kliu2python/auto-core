@@ -9,13 +9,14 @@ if (!window.crypto.randomUUID) {
 
 // Global State Management
 let State = {
-    taskId: '', plan: null, taskStatus: null, taskUrl: '', taskGoal: '', history: [], finalResults: [], ws: null,
+    taskId: '', plan: null, taskStatus: null, taskUrl: '', taskGoal: '', taskVideoUrl: '', history: [], finalResults: [], ws: null,
     stage: 0,
     user: localStorage.getItem('username') || null,
     role: localStorage.getItem('role'),
     token: localStorage.getItem('token'),
     tasks: [], searchQuery: '', statusFilter: 'all', currentPage: 1, pageSize: 8,
     adminUsersPage: 1, adminGroupsPage: 1, adminToolsPage: 1, adminMobileAppsPage: 1,
+    adminLogsPage: 1, adminLogsPageSize: 100,
     dashboardTimer: null,
     allKnowledge: [],
     kbQuery: '',
@@ -724,6 +725,8 @@ const UI = {
                 }
 
                 if (!State.reviewSubTab) State.reviewSubTab = 'timeline';
+                const videoUrl = State.taskVideoUrl || `/reports/${State.taskId}/execution.webm`;
+                const videoType = videoUrl.endsWith('.mp4') ? 'video/mp4' : 'video/webm';
 
                 reg.innerHTML = `
                     <div class="execution-container">
@@ -743,7 +746,7 @@ const UI = {
                         </div>
                         <div class="execution-viewer">
                             <video id="execution-video" controls class="viewer-img" style="background:#000">
-                                <source src="/reports/${State.taskId}/execution.webm" type="video/webm">
+                                <source src="${videoUrl}" type="${videoType}">
                                 Your browser does not support the video tag.
                             </video>
                             <div style="position:absolute; top:20px; right:20px">
@@ -825,6 +828,17 @@ const UI = {
 };
 
 const MissionLogic = {
+    trackConfigChanges() {
+        State.hasUnsavedChanges = true;
+        const btn = document.getElementById('config-restart-button');
+        if (btn) {
+            btn.style.border = '2px solid var(--warning)';
+            btn.style.background = 'rgba(245, 158, 11, 0.1)';
+            btn.style.color = 'var(--warning)';
+            btn.innerHTML = '<i data-lucide="refresh-cw"></i> Apply Changes & Re-Start';
+            if (window.lucide) lucide.createIcons();
+        }
+    },
     async onPlatformTypeChange() {
         const type = document.querySelector('input[name="platformType"]:checked').value;
         const urlInput = document.getElementById('urlInput');
@@ -833,7 +847,8 @@ const MissionLogic = {
             State.pendingMobileConfig = null;
             if (urlInput) {
                 urlInput.disabled = false;
-                urlInput.placeholder = "http://...";
+                urlInput.placeholder = "http://10.160.13.190";
+                urlInput.value = "http://10.160.13.190";
             }
             return;
         }
@@ -842,7 +857,7 @@ const MissionLogic = {
         if (urlInput) {
             urlInput.disabled = true;
             urlInput.value = "";
-            urlInput.placeholder = "App Package (defined in popup)";
+            urlInput.placeholder = "Mobile config: [Device] - [App Package]";
         }
         
         UI.toast('Fetching available mobile devices...', 'info', 'fetch_devices');
@@ -1011,6 +1026,14 @@ const MissionLogic = {
         };
 
         UI.closeModal();
+        
+        // Update URL input field with the configuration details
+        const urlInput = document.getElementById('urlInput');
+        if (urlInput) {
+            urlInput.value = `Mobile: ${device.name} - App: ${appPackage}`;
+            urlInput.disabled = true;
+        }
+
         UI.toast('Mobile platform configured successfully', 'success');
     },
     goBack() { State.stage = 0; MissionView.render(); },
@@ -1055,17 +1078,46 @@ const MissionLogic = {
             }
         }
 
+        const url = document.getElementById('urlInput').value;
+        const goal = document.getElementById('goalInput').value;
+        const mission = document.getElementById('missionInput').value;
+        const groupId = parseInt(document.getElementById('groupSelect').value);
+
+        if (!goal) {
+            UI.toast('Please describe your goal', 'warning');
+            return;
+        }
+        if (platformType === 'web' && (!url || !url.startsWith('http'))) {
+            UI.toast('Please provide a valid URL', 'warning');
+            return;
+        }
+        if (isNaN(groupId)) {
+            UI.toast('Please select a target group', 'warning');
+            return;
+        }
+
         const basicData = { 
-            url: platformType === 'web' ? document.getElementById('urlInput').value : "", 
-            goal: document.getElementById('goalInput').value, 
-            mission: document.getElementById('missionInput').value,
-            group_id: parseInt(document.getElementById('groupSelect').value), 
+            url: url, 
+            goal: goal, 
+            mission: mission,
+            group_id: groupId, 
             platform: platform,
             credential_id: credVal ? parseInt(credVal) : null,
             config_map_id: configMapVal ? parseInt(configMapVal) : null,
             is_public: document.getElementById('publicToggle').checked,
             enable_uiux: document.getElementById('uiuxToggle').checked,
             generation_mode: mode
+        };
+
+        const sendTaskRequest = async (formData) => {
+            const resRaw = await Auth.fetch('/tasks', { method: 'POST', body: formData });
+            const res = await resRaw.json();
+            if (!resRaw.ok) {
+                console.error('Task creation failed:', res);
+                const detail = res.detail ? (typeof res.detail === 'string' ? res.detail : JSON.stringify(res.detail)) : resRaw.statusText;
+                throw new Error(detail);
+            }
+            return res;
         };
 
         if (platformType === 'mobile') {
@@ -1076,7 +1128,7 @@ const MissionLogic = {
             
             const formData = new FormData();
             Object.entries(basicData).forEach(([k,v]) => {
-                if (v !== null) formData.append(k, v);
+                if (v !== null && v !== undefined) formData.append(k, v);
             });
             
             const mobileConfig = { ...State.pendingMobileConfig };
@@ -1090,7 +1142,7 @@ const MissionLogic = {
 
             UI.toast('Initializing mobile mission...', 'info', 'init_mobile');
             try {
-                const res = await (await Auth.fetch('/tasks', { method: 'POST', body: formData })).json();
+                const res = await sendTaskRequest(formData);
                 State.taskId = res.task_id; State.stage = 0; MissionView.render();
                 State.pendingMobileConfig = null;
                 UI.toast('Mobile Task Dispatched', 'success');
@@ -1106,7 +1158,7 @@ const MissionLogic = {
             Object.entries(basicData).forEach(([k,v]) => {
                 if (v !== null && v !== undefined) formData.append(k, v);
             });
-            const res = await (await Auth.fetch('/tasks', { method: 'POST', body: formData })).json();
+            const res = await sendTaskRequest(formData);
             State.taskId = res.task_id; State.plan = null; State.stage = 0; 
             State.timeline = [];
             State.replanCountdown = 300;
@@ -1126,6 +1178,7 @@ const MissionLogic = {
         State.taskUrl = t.url;
         State.taskMission = t.mission;
         State.taskGoal = t.goal;
+        State.taskVideoUrl = t.video_url || '';
         State.taskGroup = t.group || 'Global';
         State.taskCredential = t.credential ? t.credential.name : 'Manual';
         State.taskConfigMap = t.config_map ? t.config_map.name : 'None';
@@ -1166,7 +1219,7 @@ const MissionLogic = {
         State.plan = plan;
 
         State.taskStatus = t.status;
-        State.taskUrl = t.url; State.taskGoal = t.goal;
+        State.taskUrl = t.url; State.taskGoal = t.goal; State.taskVideoUrl = t.video_url || '';
         State.stage = t.status === 'planning' ? 2 : (t.status === 'running' ? 3 : (t.status === 'completed' ? 4 : 2));
         
         // Load report history for any task that has started
@@ -1291,14 +1344,26 @@ const MissionLogic = {
             config_map_id: configMapSelect ? (configMapSelect.value ? parseInt(configMapSelect.value) : null) : null
         };
 
+        if (isNaN(p.group_id)) {
+            UI.toast('Please select a target group', 'warning');
+            return;
+        }
+
         UI.toast('Restarting orchestration...', 'info');
         try {
-            // Auth.fetch throws on error, so if we get here, it succeeded
             console.log('[restartOrchestration] Sending replan request for task:', State.taskId);
-            await Auth.fetch(`/tasks/${State.taskId}/replan`, {
+            const res = await Auth.fetch(`/tasks/${State.taskId}/replan`, {
                 method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(p)
             });
+            
+            if (!res.ok) {
+                const err = await res.json();
+                const detail = err.detail ? (typeof err.detail === 'string' ? err.detail : JSON.stringify(err.detail)) : res.statusText;
+                throw new Error(detail);
+            }
+
             console.log('[restartOrchestration] Replan request succeeded, navigating to stage 0');
             // Success - reset state and navigate to Mission Control
             State.hasUnsavedChanges = false;
@@ -1309,8 +1374,8 @@ const MissionLogic = {
             MissionView.render();
             UI.toast('Orchestration restarted', 'success');
         } catch (e) {
-            // Error already shown by Auth.fetch via toast
             console.error('[restartOrchestration] Error:', e);
+            UI.toast('Failed to restart: ' + e.message, 'error');
         }
     },
     updateStep(index, val) {
@@ -1496,7 +1561,11 @@ const MissionLogic = {
                 }
                 if (State.viewerIndex === -1) this.updateViewerUI(); // Only update UI if in LIVE mode
             }
-            if(d.status === 'completed') { State.stage = 4; MissionView.render(); }
+            if(d.status === 'completed') {
+                State.taskVideoUrl = d.video_url || State.taskVideoUrl || '';
+                State.stage = 4;
+                MissionView.render();
+            }
         };
     }
 };
@@ -1692,8 +1761,14 @@ const Auth = {
             if (res.status === 401) { this.logout(); throw new Error("Session expired"); }
             if (!res.ok) {
                 const data = await res.json().catch(() => ({}));
-                if (!options.skipToast) UI.toast(data.detail || `Error: ${res.status}`, 'error');
-                throw new Error(data.detail || res.statusText);
+                let detail = data.detail || res.statusText;
+                if (Array.isArray(detail)) {
+                    detail = detail.map(d => `${d.loc?.[1] || d.type}: ${d.msg}`).join(', ');
+                } else if (typeof detail === 'object') {
+                    detail = JSON.stringify(detail);
+                }
+                if (!options.skipToast) UI.toast(detail, 'error');
+                throw new Error(detail);
             }
             return res;
         } catch (e) {
@@ -1862,6 +1937,8 @@ document.querySelectorAll('.side-btn').forEach(btn => {
         else if (t === 'tab-profile') ProfileView.load();
         else if (t === 'tab-admin-users') AdminPanel.load('users');
         else if (t === 'tab-admin-groups') AdminPanel.load('groups');
+        else if (t === 'tab-admin-mobile-apps') AdminPanel.load('mobile-apps');
+        else if (t === 'tab-admin-logs') AdminPanel.load('logs');
         else if (t === 'tab-runners') { Runners.load(); }
         else if (t === 'tab-test-runs') { TestRunsTab.load(); }
         else if (t === 'tab-history') { HistoryTab.load(); }
@@ -3178,8 +3255,11 @@ const AdminPanel = {
         } else if (subview === 'logs') {
             headerHtml += `
                 <div class="header-actions" style="margin-left:auto; display:flex; gap:12px">
-                    <input type="text" id="log-search-input" placeholder="Search keywords..." class="btn-outline btn-sm" style="width:250px" oninput="window.AdminPanel.renderLogs()">
-                    <select id="log-level-filter" class="btn-outline btn-sm" onchange="window.AdminPanel.renderLogs()">
+                    <div style="position:relative; display:flex; align-items:center">
+                        <input type="text" id="log-search-input" placeholder="Search keywords or IDs..." class="btn-outline btn-sm" style="width:280px; padding-right:30px" oninput="window.AdminPanel.handleLogFilterChange()">
+                        <i data-lucide="x" style="position:absolute; right:8px; width:14px; height:14px; cursor:pointer; opacity:0.5" onclick="document.getElementById('log-search-input').value=''; window.AdminPanel.handleLogFilterChange()"></i>
+                    </div>
+                    <select id="log-level-filter" class="btn-outline btn-sm" onchange="window.AdminPanel.handleLogFilterChange()">
                         <option value="">All Levels</option>
                         <option value="INFO">INFO</option>
                         <option value="WARNING">WARNING</option>
@@ -3245,6 +3325,10 @@ const AdminPanel = {
         });
     },
 
+    handleLogFilterChange() {
+        State.adminLogsPage = 1;
+        this.renderLogs();
+    },
     async renderLogs() {
         const container = document.getElementById('admin-logs-content');
         if (!container) return;
@@ -3252,6 +3336,18 @@ const AdminPanel = {
         const q = document.getElementById('log-search-input')?.value || '';
         const level = document.getElementById('log-level-filter')?.value || '';
         
+        // Initial state or when search is cleared
+        if (!q) {
+            container.innerHTML = `
+                <div style="padding:60px; text-align:center; color:var(--text-secondary)">
+                    <i data-lucide="search" style="width:48px; height:48px; margin-bottom:16px; opacity:0.3"></i>
+                    <p>Enter a <strong>Mission ID</strong> or <strong>Run ID</strong> above to fetch execution logs.</p>
+                    <small style="opacity:0.6">Only mission and test case logs are searchable here.</small>
+                </div>`;
+            lucide.createIcons({ props: { query: container.id } });
+            return;
+        }
+
         container.innerHTML = `
             <div class="card" style="padding:0; overflow:hidden; background:#0d1117">
                 <table class="log-table" style="font-family:var(--font-mono); font-size:11px; border-collapse: collapse; width:100%">
@@ -3259,44 +3355,93 @@ const AdminPanel = {
                         <tr>
                             <th style="width:160px; padding:10px">Timestamp</th>
                             <th style="width:80px">Level</th>
+                            <th style="width:140px">Context (Mission/Run)</th>
                             <th style="width:100px">Module</th>
-                            <th style="width:180px">Task ID</th>
+                            <th style="width:120px">Task ID</th>
                             <th>Message</th>
                         </tr>
                     </thead>
                     <tbody id="admin-log-table-body" style="color:#c9d1d9">
-                        <tr><td colspan="5" style="text-align:center; padding:40px"><div class="spinner" style="margin:0 auto"></div></td></tr>
+                        <tr><td colspan="6" style="text-align:center; padding:40px"><div class="spinner" style="margin:0 auto"></div></td></tr>
                     </tbody>
                 </table>
-            </div>`;
+            </div>
+            <div id="admin-logs-pagination" style="margin-top:16px"></div>`;
 
         try {
-            const url = `/admin/logs?q=${encodeURIComponent(q)}&level=${level}`;
-            const logs = await (await Auth.fetch(url)).json();
+            const url = `/admin/logs?q=${encodeURIComponent(q)}&level=${level}&page=${State.adminLogsPage}&page_size=${State.adminLogsPageSize}`;
+            const data = await (await Auth.fetch(url)).json();
+            const logs = data.items;
+            const total = data.total;
             
             const tbody = document.getElementById('admin-log-table-body');
             if (logs.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:20px">No logs found</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:20px">No logs found for this search</td></tr>';
+                document.getElementById('admin-logs-pagination').innerHTML = '';
                 return;
             }
 
             tbody.innerHTML = logs.map(l => {
                 let levelColor = '#8b949e';
-                if (l.level === 'ERROR') levelColor = '#ff7b72';
-                else if (l.level === 'WARNING') levelColor = '#d29922';
-                else if (l.level === 'INFO') levelColor = '#58a6ff';
+                let levelIcon = 'info';
+                if (l.level === 'ERROR') { levelColor = '#ff7b72'; levelIcon = 'alert-circle'; }
+                else if (l.level === 'WARNING') { levelColor = '#d29922'; levelIcon = 'alert-triangle'; }
+                else if (l.level === 'INFO') { levelColor = '#58a6ff'; levelIcon = 'info'; }
+
+                const moduleColors = {
+                    'Planner': '#ff7b72',
+                    'Thinker': '#d29922',
+                    'Worker': '#79c0ff',
+                    'Composer': '#bc8cff',
+                    'API': '#3fb950',
+                    'Prosecutor': '#f1e05a'
+                };
+                const modCol = moduleColors[l.module] || '#8b949e';
 
                 return `
-                    <tr style="border-bottom: 1px solid #21262d">
-                        <td style="padding:8px 10px; color:#8b949e">${new Date(l.created_at).toLocaleString()}</td>
-                        <td><span style="color:${levelColor}; font-weight:bold">[${l.level}]</span></td>
-                        <td style="color:#79c0ff">${l.module || 'System'}</td>
-                        <td style="color:#bc8cff; font-weight:bold">${l.task_id || '--'}</td>
-                        <td style="padding:8px; line-height:1.4; white-space:pre-wrap; word-break:break-all">${l.message}</td>
+                    <tr style="border-bottom: 1px solid #21262d; vertical-align:top">
+                        <td style="padding:10px; color:#8b949e; white-space:nowrap">${new Date(l.created_at).toLocaleString()}</td>
+                        <td style="padding:10px">
+                            <div style="display:flex; align-items:center; gap:6px; color:${levelColor}; font-weight:bold">
+                                <i data-lucide="${levelIcon}" style="width:14px; height:14px"></i>
+                                <span>${l.level}</span>
+                            </div>
+                        </td>
+                        <td style="padding:10px"><span style="color:#f1e05a; font-size:10px">${l.context || 'System'}</span></td>
+                        <td style="padding:10px"><span class="badge" style="background:${modCol}20; color:${modCol}; border:1px solid ${modCol}40; font-size:10px; padding:1px 6px">${l.module || 'System'}</span></td>
+                        <td style="padding:10px"><span style="color:#bc8cff; font-weight:bold; cursor:pointer" onclick="document.getElementById('log-search-input').value='${l.task_id}'; window.AdminPanel.handleLogFilterChange()">${l.task_id || '--'}</span></td>
+                        <td style="padding:10px; line-height:1.5; white-space:pre-wrap; word-break:break-all; position:relative">
+                            ${l.message}
+                            <button class="btn-icon-only" style="position:absolute; top:4px; right:4px; opacity:0; transition:opacity 0.2s" onclick="navigator.clipboard.writeText(\`${l.message.replace(/`/g, '\\`').replace(/\$/g, '\\$')}\`); UI.toast('Copied to clipboard', 'info')" title="Copy message">
+                                <i data-lucide="copy" style="width:12px; height:12px"></i>
+                            </button>
+                        </td>
                     </tr>`;
             }).join('');
+
+            lucide.createIcons({ props: { query: '#admin-log-table-body' } });
+
+            // Add hover effect for copy button
+            const rows = tbody.querySelectorAll('tr');
+            rows.forEach(r => {
+                const btn = r.querySelector('button');
+                if (btn) {
+                    r.onmouseenter = () => btn.style.opacity = '1';
+                    r.onmouseleave = () => btn.style.opacity = '0';
+                }
+            });
+
+            UI.renderPagination('admin-logs-pagination', State.adminLogsPage, Math.ceil(total / State.adminLogsPageSize), (p) => {
+                State.adminLogsPage = p;
+                this.renderLogs();
+            }, State.adminLogsPageSize, (s) => {
+                State.adminLogsPageSize = s;
+                State.adminLogsPage = 1;
+                this.renderLogs();
+            }, total);
+
         } catch (e) {
-            document.getElementById('admin-log-table-body').innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--danger)">Error: ${e.message}</td></tr>`;
+            document.getElementById('admin-log-table-body').innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--danger)">Error: ${e.message}</td></tr>`;
         }
     },
     async renderUsers() {
