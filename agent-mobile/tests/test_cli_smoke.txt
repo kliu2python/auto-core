@@ -1,1 +1,0 @@
-agent-mobile-cli 0.7.1 complete remote-cli package scaffold generated successfully.\n

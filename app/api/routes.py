@@ -6,6 +6,7 @@ import base64
 import os
 import traceback
 import logging
+import subprocess
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from pathlib import Path
@@ -29,6 +30,111 @@ from app.core.database import get_db, User, Group, Task, Credential, Issue, Issu
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token", auto_error=False)
 logger = logging.getLogger(__name__)
+
+def _extract_json_payload(text: str) -> Dict[str, Any]:
+    text = text.strip()
+    for marker in ("{", "["):
+        idx = text.find(marker)
+        if idx >= 0:
+            return json.loads(text[idx:])
+    raise ValueError("agent-mobile returned no JSON payload")
+
+def _run_agent_mobile_json(*args: str, timeout_s: int = 30) -> Dict[str, Any]:
+    cmd = ["agent-mobile", *args, "--json"]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="agent-mobile CLI is not installed in the server container.",
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"agent-mobile {' '.join(args)} timed out.",
+        ) from exc
+
+    output = result.stdout or result.stderr
+    if result.returncode != 0:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"agent-mobile {' '.join(args)} failed: {output.strip()}",
+        )
+    try:
+        payload = _extract_json_payload(output)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"agent-mobile {' '.join(args)} returned invalid JSON: {output.strip()}",
+        ) from exc
+    return payload if isinstance(payload, dict) else {"items": payload}
+
+def _normalize_agent_mobile_device(device: Dict[str, Any]) -> Dict[str, Any]:
+    provider_device_id = device.get("provider_device_id") or device.get("udid") or str(device.get("id", ""))
+    raw_info = ((device.get("raw_payload") or {}).get("raw_payload") or {}).get("info") or {}
+    is_available = bool(device.get("is_available"))
+    return {
+        "id": provider_device_id,
+        "name": device.get("name") or provider_device_id,
+        "platform": str(device.get("platform") or "unknown").lower(),
+        "version": device.get("version") or device.get("os_version") or raw_info.get("os_version") or "unknown",
+        "status": "available" if is_available else "busy",
+        "udid": device.get("udid") or provider_device_id,
+        "provider": device.get("provider") or "",
+        "pool": device.get("pool_id") or "",
+        "owner": device.get("owner_id") or "",
+        "agent_mobile": {
+            "id": device.get("id"),
+            "is_available": is_available,
+            "has_appium_session": bool(device.get("has_appium_session")),
+            "is_appium_up": bool(device.get("is_appium_up")),
+            "lease_expires_at": device.get("lease_expires_at"),
+            "session_worker_id": device.get("session_worker_id"),
+            "session_id": device.get("session_id"),
+            "last_seen_at": device.get("last_seen_at"),
+        },
+    }
+
+def _agent_mobile_devices() -> List[Dict[str, Any]]:
+    payload = _run_agent_mobile_json("devices")
+    return [_normalize_agent_mobile_device(d) for d in payload.get("devices", [])]
+
+def _find_agent_mobile_device(device_id: str) -> Optional[Dict[str, Any]]:
+    for device in _agent_mobile_devices():
+        raw = device.get("agent_mobile", {})
+        candidates = {
+            str(device.get("id", "")),
+            str(device.get("udid", "")),
+            str(raw.get("id", "")),
+            str(raw.get("provider_device_id", "")),
+            str(raw.get("udid", "")),
+        }
+        if device_id in candidates:
+            return device
+    return None
+
+async def _ensure_mobile_resource_available(device_id: str) -> Optional[Dict[str, Any]]:
+    device = await asyncio.to_thread(_find_agent_mobile_device, device_id)
+    if not device:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "message": f"agent-mobile devices did not return mobile resource {device_id}.",
+                "resource_id": device_id,
+                "source": "agent-mobile devices",
+            },
+        )
+    if device.get("status") != "available":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": f"agent-mobile devices reports {device_id} is {device.get('status', 'unavailable')}.",
+                "resource_id": device_id,
+                "source": "agent-mobile devices",
+                "device": device,
+            },
+        )
+    return device
 
 # --- Auth Dependencies ---
 async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
@@ -146,23 +252,7 @@ async def reply_to_issue(issue_id: int, content: str = Body(..., embed=True), db
 
 @router.get("/mobile/available-devices")
 async def list_available_mobile_devices():
-    from app.engine.soar.core.mobile.clients import GADSClient, EmulatorCloudClient
-    gads = GADSClient()
-    ec = EmulatorCloudClient()
-    
-    # Run in parallel
-    g_task = gads.get_available_devices()
-    e_task = ec.get_active_emulators()
-    
-    g_devices, e_devices = await asyncio.gather(g_task, e_task, return_exceptions=True)
-    
-    results = []
-    if isinstance(g_devices, list): results.extend([d.model_dump() for d in g_devices])
-    if isinstance(e_devices, list): results.extend([d.model_dump() for d in e_devices])
-    
-    await gads.close()
-    await ec.close()
-    return results
+    return await asyncio.to_thread(_agent_mobile_devices)
 
 @router.delete("/issues/{issue_id}")
 async def delete_issue(issue_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -208,18 +298,19 @@ from fastapi import APIRouter, Depends, HTTPException, status, Body, WebSocket, 
 
 @router.post("/tasks")
 async def create_task(
-    url: str = Form(...), 
-    goal: str = Form(...), 
-    group_id: int = Form(...), 
-    platform: str = Form("web"), 
-    platform_config: Optional[str] = Form(None), 
-    credential_id: Optional[int] = Form(None), 
-    config_map_id: Optional[int] = Form(None), 
-    is_public: bool = Form(False), 
+    url: str = Form(...),
+    goal: str = Form(...),
+    mission: str = Form(""),
+    group_id: int = Form(...),
+    platform: str = Form("web"),
+    platform_config: Optional[str] = Form(None),
+    credential_id: Optional[str] = Form(None),
+    config_map_id: Optional[str] = Form(None),
+    is_public: bool = Form(False),
     generation_mode: str = Form("fuzzy"),
     enable_uiux: bool = Form(True),
     app_file: Optional[UploadFile] = File(None),
-    db: Session = Depends(get_db), 
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     # Authorization Check
@@ -230,10 +321,20 @@ async def create_task(
             detail="You do not have permission to create a mission in this group."
         )
 
+    # Process optional integer IDs from Form strings
+    final_credential_id = None
+    if credential_id and credential_id.lower() != "null":
+        try: final_credential_id = int(credential_id)
+        except: pass
+
+    final_config_map_id = None
+    if config_map_id and config_map_id.lower() != "null":
+        try: final_config_map_id = int(config_map_id)
+        except: pass
+
     # Enforce 60 char limit on mission
     if mission:
         mission = mission[:60]
-
     # 1. Immediately create PENDING record
     task_id = f"task_{uuid.uuid4().hex[:8]}"
     report_dir = REPORTS_DIR / task_id
@@ -260,16 +361,29 @@ async def create_task(
                 final_platform_config = json.dumps(config_data)
             except: pass
 
-    # 1. Immediately create PENDING record
+    # Check live mobile availability. Do not lock during planning; the worker
+    # only needs exclusive access once execution starts.
+    if platform != "web" and final_platform_config:
+        try:
+            config_data = json.loads(final_platform_config)
+            device_id = config_data.get("device_id")
+            if device_id:
+                await _ensure_mobile_resource_available(device_id)
+        except HTTPException: raise
+        except Exception as e:
+            logger.error(f"Failed to check mobile resource availability: {e}")
+
+    # 2. Create Task record
     new_task = Task(
         id=task_id, 
+        mission=mission,
         url=url, 
         goal=goal, 
         group_id=group_id, 
         platform=platform,
         platform_config=final_platform_config,
-        credential_id=credential_id,
-        config_map_id=config_map_id,
+        credential_id=final_credential_id,
+        config_map_id=final_config_map_id,
         creator_id=current_user.id,
         status="planning",
         is_public=is_public,
@@ -278,9 +392,9 @@ async def create_task(
     )
     db.add(new_task); db.commit()
 
-    # 2. Asynchronously send to MQ for AI plan generation
+    # 3. Asynchronously send to MQ for AI plan generation
     from app.engine.worker import generate_planning_task
-    generate_planning_task.delay(url, goal, task_id, generation_mode, config_map_id)
+    generate_planning_task.delay(url, goal, task_id, generation_mode, final_config_map_id)
 
     return {"status": "planning_dispatched", "task_id": task_id}
 
@@ -319,6 +433,7 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
         "created_at": t.created_at.isoformat(),
         "started_at": t.started_at.isoformat() if t.started_at else None,
         "finished_at": t.finished_at.isoformat() if t.finished_at else None,
+        "video_url": t.video_url,
         "report_url": t.report_url,
         "is_public": t.is_public,
         "failure_reason": t.failure_reason
@@ -345,7 +460,8 @@ async def get_task_detail(task_id: str, db: Session = Depends(get_db)):
         "config_map_id": task.config_map_id,
         "config_map": {"name": task.config_map.name} if task.config_map else None,
         "started_at": task.started_at.isoformat() if task.started_at else None,
-        "finished_at": task.finished_at.isoformat() if task.finished_at else None
+        "finished_at": task.finished_at.isoformat() if task.finished_at else None,
+        "video_url": task.video_url
     }
 
 @router.put("/tasks/{task_id}/share")
@@ -372,6 +488,17 @@ async def run_task(task_id: str, body: ExecutionRequest = Body(...), db: Session
     if task.creator_id != current_user.id and current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Not authorized to execute this mission")
     
+    if task.platform != "web" and task.platform_config:
+        try:
+            config_data = json.loads(task.platform_config)
+            device_id = config_data.get("device_id")
+            if device_id:
+                await _ensure_mobile_resource_available(device_id)
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to check mobile resource for execution: {e}")
+
     task.status = "running"
     if body.plan_data:
         task.plan = json.dumps(body.plan_data)
@@ -977,8 +1104,9 @@ async def delete_case_history(case_id: str, db: Session = Depends(get_db), curre
         # Permission check: Only owner or admin can delete
         if task.creator_id != current_user.id and current_user.role != "admin":
             continue # Skip tasks user doesn't own
-            
+
         db.delete(task)
+
         # Cleanup reports
         task_dir = REPORTS_DIR / task.id
         if task_dir.exists() and task_dir.is_dir():
@@ -1272,15 +1400,26 @@ async def execute_case(
     user_group_ids = [g.id for g in current_user.groups]
     if current_user.role != "admin" and case.group_id not in user_group_ids:
         raise HTTPException(status_code=403, detail="You do not have permission to execute this test case.")
-    
+
+    run_id = f"run_{uuid.uuid4().hex[:8]}"
+
+    # Check and lock mobile resource for the actual execution window.
+    if case.platform != "web" and case.platform_config:
+        try:
+            config_data = json.loads(case.platform_config)
+            device_id = config_data.get("device_id")
+            if device_id:
+                await _ensure_mobile_resource_available(device_id)
+        except HTTPException: raise
+        except Exception as e:
+            logger.error(f"Failed to lock mobile resource: {e}")
+
     # Ensure script exists
     generate_case_script(case, db)
 
-    run_id = f"run_{uuid.uuid4().hex[:8]}"
-    
     # Use provided values or defaults from case
     final_url = url or case.url
-    
+
     new_run = TestCaseRun(
         id=run_id,
         case_id=case.id,
@@ -1295,9 +1434,8 @@ async def execute_case(
 
     from app.engine.worker import execute_test_case_task
     execute_test_case_task.delay(run_id)
-    
-    return {"status": "dispatched", "run_id": run_id}
 
+    return {"status": "dispatched", "run_id": run_id}
 @router.get("/test-runs")
 async def list_test_runs(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     query = db.query(TestCaseRun)
@@ -2082,33 +2220,64 @@ async def delete_mobile_app(app_id: int, db: Session = Depends(get_db), current_
 
 @router.get("/admin/logs")
 async def get_admin_logs(
-    q: Optional[str] = None, 
-    level: Optional[str] = None, 
+    q: Optional[str] = None,
+    level: Optional[str] = None,
     task_id: Optional[str] = None,
-    limit: int = 200,
-    db: Session = Depends(get_db), 
+    page: int = 1,
+    page_size: int = 100,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin only")
-    
-    from app.core.database import AuditLog
-    query = db.query(AuditLog)
-    
+
+    # If no search query is provided, return empty as per requirement
+    if not q and not task_id:
+        return {"items": [], "total": 0}
+
+    from sqlalchemy import or_, func
+    from app.core.database import AuditLog, Task, TestCaseRun
+
+    # Filter only for logs with a task_id (Missions and Runs)
+    query = db.query(AuditLog).filter(AuditLog.task_id.isnot(None))
+
     if q:
-        query = query.filter(AuditLog.message.contains(q))
-    if level:
-        query = query.filter(AuditLog.level == level)
+        # User requested to search by ID specifically OR keyword in message
+        query = query.filter(or_(
+            AuditLog.task_id == q,
+            AuditLog.task_id.contains(q),
+            AuditLog.message.contains(q)
+        ))
+
     if task_id:
         query = query.filter(AuditLog.task_id == task_id)
-        
-    logs = query.order_by(AuditLog.created_at.desc()).limit(limit).all()
-    
-    return [{
-        "id": l.id,
-        "task_id": l.task_id,
-        "level": l.level,
-        "module": l.module,
-        "message": l.message,
-        "created_at": l.created_at.isoformat()
-    } for l in logs]
+
+    if level:
+        query = query.filter(AuditLog.level == level)
+
+    total = query.count()
+    logs = query.order_by(AuditLog.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+
+    # Post-process to add mission/case context
+    results = []
+    for l in logs:
+        context = "Mission" if l.task_id.startswith("task_") else "Run"
+        # Fetch detailed context if possible
+        if l.task_id.startswith("task_"):
+            t = db.query(Task).filter(Task.id == l.task_id).first()
+            if t: context = f"Mission: {t.goal[:40]}..."
+        elif l.task_id.startswith("run_"):
+            r = db.query(TestCaseRun).filter(TestCaseRun.id == l.task_id).first()
+            if r and r.case: context = f"Run: {r.case.name}"
+
+        results.append({
+            "id": l.id,
+            "task_id": l.task_id,
+            "level": l.level,
+            "module": l.module,
+            "message": l.message,
+            "context": context,
+            "created_at": l.created_at.isoformat()
+        })
+
+    return {"items": results, "total": total}

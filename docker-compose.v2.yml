@@ -38,12 +38,20 @@ services:
       - backend-v2
 
   server-v2:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        AGENT_MOBILE_API_BASE_URL: ${AGENT_MOBILE_API_BASE_URL:-http://10.160.13.117:8080}
+      extra_hosts:
+        - "git14.qa.fortinet-us.com=10.160.19.14"
     image: gui-automation-core:2.0
     container_name: server-v2
     command: /bin/sh -c "sleep 20 && python main.py"
     ports:
       - "8000:8000"
+    extra_hosts:
+      - "git14.qa.fortinet-us.com=10.160.19.14"
     environment:
       - REDIS_MODE=sentinel
       - REDIS_SENTINELS=sentinel1-v2:26379
@@ -68,7 +76,13 @@ services:
     restart: always
 
   worker-v2:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        AGENT_MOBILE_API_BASE_URL: ${AGENT_MOBILE_API_BASE_URL:-http://10.160.13.117:8080}
+      extra_hosts:
+        - "git14.qa.fortinet-us.com=10.160.19.14"
     image: gui-automation-core:2.0
     command: /bin/sh -c "sleep 25 && celery -A app.core.celery_app worker --loglevel=info -P solo"
     user: root
@@ -76,6 +90,8 @@ services:
       - REDIS_MODE=sentinel
       - REDIS_SENTINELS=sentinel1-v2:26379
       - REDIS_MASTER_NAME=mymaster
+    extra_hosts:
+      - "git14.qa.fortinet-us.com=10.160.19.14"
     depends_on:
       mymaster-v2:
         condition: service_healthy
@@ -99,9 +115,15 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.executor
+      args:
+        AGENT_MOBILE_API_BASE_URL: ${AGENT_MOBILE_API_BASE_URL:-http://10.160.13.117:8080}
+      extra_hosts:
+        - "git14.qa.fortinet-us.com=10.160.19.14"
     image: automation-factory-executor:2.0
     container_name: executor-v2
     command: ["echo", "Executor 2.0 image ready"]
+    extra_hosts:
+      - "git14.qa.fortinet-us.com=10.160.19.14"
     networks:
       - backend-v2
 

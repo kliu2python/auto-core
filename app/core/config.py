@@ -48,6 +48,11 @@ SECRET_KEY = os.getenv("SECRET_KEY", "cyberpunk-secret-key-2026")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 600
 
+# API URLs for internal communication
+INTERNAL_API_URL = os.getenv("INTERNAL_API_URL", "http://server:8000")
+# The mobile api is typically at DeviceHub root, while /grid is for Appium
+MOBILE_API_URL = os.getenv("MOBILE_API_URL", "https://devicehub.qa.fortinet-us.com")
+
 # Mission Timeout Configuration
 MISSION_TIMEOUT_SECONDS = int(os.getenv("MISSION_TIMEOUT_SECONDS", "1800"))  # 30 min default
 MISSION_CHECK_INTERVAL = int(os.getenv("MISSION_CHECK_INTERVAL", "30"))  # 30 sec

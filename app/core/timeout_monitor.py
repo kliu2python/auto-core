@@ -3,7 +3,7 @@ import logging
 from datetime import datetime
 from typing import List
 
-from app.core.database import SessionLocal, Task
+from app.core.database import SessionLocal, Task, MobileResourceLock
 from app.core.config import redis_client, MISSION_TIMEOUT_SECONDS, MISSION_CHECK_INTERVAL
 
 logger = logging.getLogger("TimeoutMonitor")
@@ -43,9 +43,9 @@ class TimeoutMonitor:
         """Check all running and planning tasks for timeout"""
         db = SessionLocal()
         try:
-            # Check both running and planning tasks
+            # Check running, planning, and ready tasks (ready tasks might hold mobile locks)
             running_tasks: List[Task] = db.query(Task).filter(
-                Task.status.in_(["running", "planning"])
+                Task.status.in_(["running", "planning", "ready"])
             ).all()
 
             for task in running_tasks:
@@ -74,6 +74,10 @@ class TimeoutMonitor:
             f"Possible causes: container hang, network issue, or resource exhaustion."
         )
         task.finished_at = datetime.utcnow()
+        
+        # Release mobile lock if any
+        db.query(MobileResourceLock).filter(MobileResourceLock.task_id == task.id).delete()
+        
         db.commit()
 
         # Publish failure event to Redis (for WebSocket notification)
