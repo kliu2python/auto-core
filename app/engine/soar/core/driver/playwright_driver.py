@@ -154,11 +154,11 @@ class PlaywrightDriver(BaseDriver):
         # Simple resolution for vault credentials
         res = text
         # Support both legacy ${VAR} and new {{var}} formats
-        if "{{username}}" in res: res = res.replace("{{username}}", self.credentials.get("u", ""))
-        if "${USERNAME}" in res: res = res.replace("${USERNAME}", self.credentials.get("u", ""))
-        if "{{password}}" in res: res = res.replace("{{password}}", self.credentials.get("p", ""))
-        if "${PASSWORD}" in res: res = res.replace("${PASSWORD}", self.credentials.get("p", ""))
-        if "{{email}}" in res: res = res.replace("{{email}}", self.credentials.get("eu", ""))
+        if "{{username}}" in res: res = res.replace("{{username}}", str(self.credentials.get("u") or ""))
+        if "${USERNAME}" in res: res = res.replace("${USERNAME}", str(self.credentials.get("u") or ""))
+        if "{{password}}" in res: res = res.replace("{{password}}", str(self.credentials.get("p") or ""))
+        if "${PASSWORD}" in res: res = res.replace("${PASSWORD}", str(self.credentials.get("p") or ""))
+        if "{{email}}" in res: res = res.replace("{{email}}", str(self.credentials.get("eu") or ""))
         return res
 
     async def type(self, locator: str, text: str, clear: bool = True, extra: Optional[Dict[str, Any]] = None) -> None:
@@ -280,7 +280,8 @@ class PlaywrightDriver(BaseDriver):
         from app.engine.tools.otp_fetcher import fetch_otp_from_email
         e = self.credentials.get("eu")
         p = self.credentials.get("ep")
-        return await fetch_otp_from_email(e, p) if e and p else ""
+        s = self.credentials.get("pop3")
+        return await fetch_otp_from_email(e, p, s) if e and p else ""
 
     async def get_screenshot(self) -> bytes:
         """Robust screenshot capture with docker-cp for reliable DooD retrieval."""

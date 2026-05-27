@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 import shlex
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, List
 
@@ -125,11 +126,10 @@ class MobileCLIDriver(BaseDriver):
             if exit_code not in (None, 0) or "Error:" in res or "✗" in res or "exception" in res.lower():
                 raise RuntimeError(f"Mobile recording stop failed: {res}")
 
-            if not final_host_path.exists():
-                DockerManager.run_command(
-                    self.task_id,
-                    f"test -f {shlex.quote(raw_container_path)} && mv -f {shlex.quote(raw_container_path)} {shlex.quote(str(report_mount + '/execution.mp4'))}"
-                )
+            DockerManager.run_command(
+                self.task_id,
+                f"test -f {shlex.quote(raw_container_path)} && mv -f {shlex.quote(raw_container_path)} {shlex.quote(str(report_mount + '/execution.mp4'))}"
+            )
 
         if final_host_path.exists():
             logger.info(f"[MobileCLI:{self.task_id}] Screen recording saved to {final_host_path}")
@@ -144,6 +144,51 @@ class MobileCLIDriver(BaseDriver):
         await self.run_cmd("snapshot")
         self._log_action("navigate", {"target": app_package_or_url})
         await self._push_live_update(f"Session started for {app_package_or_url}", extra=extra)
+
+    async def activate_app(self, bundle_id: str) -> None:
+        await self.run_cmd(f"activate {shlex.quote(bundle_id)}")
+        self._log_action("activate_app", {"bundle_id": bundle_id})
+        await self._push_live_update(f"Activated {bundle_id}")
+
+    async def start_app(self, app_name_or_bundle_id: str, extra: Optional[Dict[str, Any]] = None) -> None:
+        """Start an app by bundle id when possible, otherwise tap its visible home-screen icon."""
+        target = (app_name_or_bundle_id or "").strip()
+        if not target:
+            raise RuntimeError("start_app requires an app name or bundle id")
+
+        if "." in target and " " not in target:
+            await self.activate_app(target)
+            return
+
+        snapshot = await self.get_snapshot()
+        ref = self._find_snapshot_ref_by_label(snapshot, target)
+        locator = ref or shlex.quote(target)
+        start_ts = time.time()
+        await self.run_cmd(f"tap {locator}")
+        self._log_action("start_app", {"app": target, "locator": locator}, start_ts=start_ts)
+        await self._push_live_update(f"Started {target}", extra=extra)
+
+    def _find_snapshot_ref_by_label(self, snapshot: str, label: str) -> Optional[str]:
+        label_norm = label.casefold()
+        for line in snapshot.splitlines():
+            if label_norm in line.casefold():
+                match = re.search(r"@e\d+", line)
+                if match:
+                    return match.group(0)
+        return None
+
+    async def terminate_app(self, bundle_id: str) -> None:
+        await self.run_cmd(f"terminate {shlex.quote(bundle_id)}")
+        self._log_action("terminate_app", {"bundle_id": bundle_id})
+
+    async def remove_app(self, bundle_id: str) -> None:
+        await self.run_cmd(f"remove {shlex.quote(bundle_id)}")
+        self._log_action("remove_app", {"bundle_id": bundle_id})
+
+    async def install_app(self, app_path: str) -> None:
+        await self.run_cmd(f"install {shlex.quote(app_path)}")
+        self._log_action("install_app", {"app_path": app_path})
+        await self._push_live_update(f"Installed {app_path}")
 
     async def click(self, locator: str, extra: Optional[Dict[str, Any]] = None) -> None:
         start_ts = time.time()
@@ -240,6 +285,7 @@ class MobileCLIDriver(BaseDriver):
             except Exception as e:
                 logger.warning(f"[MobileCLI:{self.task_id}] Failed to release agent-mobile claim: {e}")
             self._claimed = False
+        self._session_terminated = True
         DockerManager.stop_container(self.task_id)
 
     # Stubs

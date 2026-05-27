@@ -473,7 +473,10 @@ const Runners = {
             const res = await Auth.fetch(`/test-cases/execute-case/${this.selectedCaseId}`, { 
                 method: 'POST',
                 body: JSON.stringify({
-                    url: this.config.url
+                    url: this.config.url,
+                    platform_config: this.config.mobileMissionConfig
+                        ? JSON.stringify(this.config.mobileMissionConfig)
+                        : null
                 })
             });
             const data = await res.json();
@@ -813,6 +816,9 @@ const Runners = {
 
         this.config.mobileMissionConfig = {
             device_id: deviceId,
+            udid: device.udid || deviceId,
+            appium_url: device.appium_url || (provider === 'gads' ? 'https://devicehub.qa.fortinet-us.com/grid' : ''),
+            server_url: device.appium_url || (provider === 'gads' ? 'https://devicehub.qa.fortinet-us.com/grid' : ''),
             app: appPackage,
             provider: provider,
             platform: device.platform,

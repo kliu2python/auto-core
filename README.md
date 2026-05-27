@@ -52,7 +52,7 @@ The End-to-End Automation Agent is a decoupled, AI-driven automation framework. 
 - Task Queue: Celery with Redis (Sentinel Mode supported)
 - Database: SQLAlchemy with SQLite
 - Vision and Browser: Playwright-CLI with isolated Docker execution
-- AI Integration: fortiai180-multimodal or compatible custom endpoints
+- AI Integration: OpenAI-compatible chat endpoint with configurable model validation
 - Knowledge Retrieval: LlamaIndex with BM25 and Hybrid Search
 
 ## System Architecture
@@ -73,7 +73,7 @@ Manages ephemeral container environments to provide secure, clean, and reproduci
 2. Install agent-browser: npm i -g agent-browser && agent-browser install
 
 ### Environment Variables
-Configure OPENAI_API_KEY, REDIS_URL, and DB_URL in the .env file.
+Configure OPENAI_API_KEY, OPENAI_BASE_URL, AI_CHAT_MODEL, REDIS_URL, and DB_URL in the .env file.
 
 ### Running the Stack
 - Full Stack: docker-compose up --build

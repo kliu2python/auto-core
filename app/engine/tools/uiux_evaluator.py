@@ -5,7 +5,7 @@ import asyncio
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
-from app.core.config import client as ai_client, REPORTS_DIR
+from app.core.config import AI_CHAT_MODEL, client as ai_client, REPORTS_DIR
 
 logger = logging.getLogger("UIUXEvaluator")
 
@@ -107,7 +107,7 @@ You MUST return your analysis EXACTLY in the following JSON format. Do not inclu
             
             response = await asyncio.to_thread(
                 ai_client.chat.completions.create,
-                model="fortiai180-multimodal",
+                model=AI_CHAT_MODEL,
                 messages=[
                     {"role": "system", "content": self._get_system_prompt(language)},
                     {
