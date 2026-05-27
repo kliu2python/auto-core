@@ -30,7 +30,16 @@ const Runners = {
         browser: 'chrome',
         mobilePlatform: 'android',
         buildFileName: '',
+        // Set by the Mobile Mission modal (mirrors Generator's State.pendingMobileConfig
+        // minus app_file — the Runner uses its own Build File field above for that).
+        // Shape: { device_id, app, provider, platform, capabilities, device_label, app_label }
+        mobileMissionConfig: null,
     },
+
+    // Cached lookups for the mobile-mission modal (kept off Runners.config so they
+    // don't get serialised with the run payload).
+    _availableDevices: [],
+    _predefinedApps: [],
 
     testCases: [],
     selectedCaseId: null,
@@ -196,13 +205,19 @@ const Runners = {
                     </div>
                     ` : `
                     <div class="runner-field-group">
-                        <label class="runner-field-label">Mobile OS</label>
-                        <select id="runner-platform"
-                            onchange="Runners.config.mobilePlatform = this.value; Runners._renderStep1(document.getElementById('runner-step-content'))"
-                            style="width:100%">
-                            <option value="android" ${this.config.mobilePlatform === 'android' ? 'selected' : ''}>Android</option>
-                            <option value="ios"     ${this.config.mobilePlatform === 'ios'     ? 'selected' : ''}>iOS</option>
-                        </select>
+                        <label class="runner-field-label">Device &amp; Application</label>
+                        <button class="btn btn-outline" style="width:100%; display:flex; align-items:center; justify-content:center; gap:8px"
+                            onclick="Runners._openMobileMissionModal()">
+                            <i data-lucide="settings-2" style="width:14px;height:14px"></i>
+                            ${this.config.mobileMissionConfig ? 'Reconfigure Device &amp; App' : 'Configure Device &amp; App'}
+                        </button>
+                        ${this.config.mobileMissionConfig ? `
+                            <div style="margin-top:10px; padding:10px 12px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg-main); font-size:12px; color:var(--text-secondary); line-height:1.5">
+                                <div><strong style="color:var(--text-primary)">${this._escape(this._providerLabel(this.config.mobileMissionConfig.provider))}</strong></div>
+                                <div>Device: ${this._escape(this.config.mobileMissionConfig.device_label || this.config.mobileMissionConfig.device_id)}</div>
+                                <div>App: <span style="font-family:var(--font-mono); font-size:11px">${this._escape(this.config.mobileMissionConfig.app_label || this.config.mobileMissionConfig.app)}</span></div>
+                            </div>
+                        ` : ''}
                     </div>
                     <div class="runner-field-group">
                         <label class="runner-field-label">Build File</label>
@@ -258,9 +273,16 @@ const Runners = {
         const typeLabel = this.config.type === 'web'
             ? 'Web'
             : (this.config.mobilePlatform === 'android' ? 'Android' : 'iOS');
-        const envDetail = this.config.type === 'web'
-            ? `${browserLabel} · ${this.config.url || 'No URL set'}`
-            : this.config.buildFileName || 'No build file';
+        let envDetail;
+        if (this.config.type === 'web') {
+            envDetail = `${browserLabel} · ${this.config.url || 'No URL set'}`;
+        } else {
+            const mc = this.config.mobileMissionConfig;
+            const buildPart = this.config.buildFileName || 'No build file';
+            envDetail = mc
+                ? `${mc.device_label || mc.device_id} · ${mc.app_label || mc.app} · ${buildPart}`
+                : buildPart;
+        }
         const projectName = this._escape(this.config.projectName);
         const searchQuery = this._escape(this.searchQuery);
 
@@ -451,7 +473,10 @@ const Runners = {
             const res = await Auth.fetch(`/test-cases/execute-case/${this.selectedCaseId}`, { 
                 method: 'POST',
                 body: JSON.stringify({
-                    url: this.config.url
+                    url: this.config.url,
+                    platform_config: this.config.mobileMissionConfig
+                        ? JSON.stringify(this.config.mobileMissionConfig)
+                        : null
                 })
             });
             const data = await res.json();
@@ -599,6 +624,9 @@ const Runners = {
             this.selectedCaseId = null;
         }
         this.config.type = type;
+        if (type === 'web') {
+            this.config.mobileMissionConfig = null;
+        }
         this._renderStep1(document.getElementById('runner-step-content'));
     },
 
@@ -607,6 +635,212 @@ const Runners = {
             this.config.buildFileName = input.files[0].name; // MOCK: store filename only
             this._renderStep1(document.getElementById('runner-step-content'));
         }
+    },
+
+    // ── Mobile Mission modal ─────────────────────────────────
+    // Mirrors Generator's MissionLogic.showMobileConfigPopup minus the APK/IPA
+    // file input (the wizard's own Build File field handles that). Saved config
+    // lives on Runners.config.mobileMissionConfig and is rendered as a summary
+    // beside the Configure button on Step 1. Not yet sent to the backend on run.
+    _providerLabel(provider) {
+        if (provider === 'gads') return 'Real Device (GADS)';
+        if (provider === 'emulator_cloud') return 'Cloud Emulator';
+        return provider || '';
+    },
+
+    async _openMobileMissionModal() {
+        UI.toast('Fetching available mobile devices...', 'info', 'runner_fetch_devices');
+        try {
+            const [devicesRes, appsRes] = await Promise.all([
+                Auth.fetch('/mobile/available-devices'),
+                Auth.fetch('/mobile/apps'),
+            ]);
+            this._availableDevices = await devicesRes.json();
+            const appsBody = await appsRes.json();
+            this._predefinedApps = appsBody.items || [];
+            UI.toast(`Found ${this._availableDevices.length} mobile devices`, 'success', 'runner_fetch_devices');
+        } catch (e) {
+            UI.toast('Error loading mobile devices', 'error');
+            return;
+        }
+
+        const existing = this.config.mobileMissionConfig;
+        const provider = existing ? existing.provider : 'emulator_cloud';
+
+        const modalContent = `
+            <div id="runner-mobile-config-modal" style="width:450px">
+                <h3 style="margin-top:0; border-bottom:1px solid var(--border); padding-bottom:12px">Mobile Mission Setup</h3>
+
+                <div class="form-group" style="margin-bottom:20px">
+                    <label style="font-weight:700; color:var(--text-secondary); margin-bottom:10px; display:block">Resource Type</label>
+                    <div class="platform-toggle">
+                        <label class="toggle-option">
+                            <input type="radio" name="runnerMobileProvider" value="emulator_cloud" ${provider === 'emulator_cloud' ? 'checked' : ''} onchange="Runners._runnerUpdateDeviceList()">
+                            <span>Cloud Emulator</span>
+                        </label>
+                        <label class="toggle-option">
+                            <input type="radio" name="runnerMobileProvider" value="gads" ${provider === 'gads' ? 'checked' : ''} onchange="Runners._runnerUpdateDeviceList()">
+                            <span>Real Device (GADS)</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="form-group" style="margin-bottom:16px">
+                    <label style="font-weight:700; color:var(--text-secondary)">Target Device</label>
+                    <select id="runner-mobile-device-select" style="width:100%; padding:8px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); margin-top:4px" onchange="Runners._runnerUpdateAppList()">
+                        <option value="">-- Select Device --</option>
+                    </select>
+                </div>
+
+                <div class="form-group" style="margin-bottom:24px">
+                    <label style="font-weight:700; color:var(--text-secondary)">Target Application</label>
+                    <select id="runner-mobile-app-select" style="width:100%; padding:8px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); margin-top:4px" onchange="Runners._runnerOnAppChange()">
+                        <option value="">-- Select Application --</option>
+                        <option value="custom">-- Other (Enter Custom ID) --</option>
+                    </select>
+                    <input type="text" id="runner-mobile-app-package" placeholder="e.g. com.fortinet.ftm" style="width:100%; padding:8px; margin-top:8px; display:none">
+                </div>
+
+                <div class="flex-row" style="justify-content:flex-end; gap:12px">
+                    <button class="btn btn-outline" onclick="Runners._runnerCancelMobileConfig()">Cancel</button>
+                    <button class="btn btn-blue" onclick="Runners._runnerSubmitMobileConfig()">Save Configuration</button>
+                </div>
+            </div>
+        `;
+        UI.modal(modalContent);
+        this._runnerUpdateDeviceList();
+
+        // Pre-fill from saved config if present.
+        if (existing) {
+            const devSel = document.getElementById('runner-mobile-device-select');
+            if (devSel) {
+                devSel.value = existing.device_id || '';
+                this._runnerUpdateAppList();
+                const appSel = document.getElementById('runner-mobile-app-select');
+                const matching = (this._predefinedApps || []).some(a => a.package_id === existing.app);
+                if (appSel) {
+                    if (matching) {
+                        appSel.value = existing.app;
+                    } else if (existing.app) {
+                        appSel.value = 'custom';
+                    }
+                    this._runnerOnAppChange();
+                    if (!matching && existing.app) {
+                        const customInput = document.getElementById('runner-mobile-app-package');
+                        if (customInput) customInput.value = existing.app;
+                    }
+                }
+            }
+        }
+    },
+
+    _runnerUpdateDeviceList() {
+        const providerEl = document.querySelector('input[name="runnerMobileProvider"]:checked');
+        const select = document.getElementById('runner-mobile-device-select');
+        if (!providerEl || !select) return;
+        const provider = providerEl.value;
+        const filtered = (this._availableDevices || []).filter(d => d.provider === provider);
+
+        let html = '<option value="">-- Select Device --</option>';
+        if (filtered.length === 0) {
+            html = '<option value="">No devices available for this type</option>';
+        } else {
+            html += filtered.map(d =>
+                `<option value="${this._escape(d.id)}">${this._escape(d.name)} (${this._escape(d.version)}) [${this._escape(String(d.platform).toUpperCase())}]</option>`
+            ).join('');
+        }
+        select.innerHTML = html;
+        this._runnerUpdateAppList();
+    },
+
+    _runnerUpdateAppList() {
+        const devSelect = document.getElementById('runner-mobile-device-select');
+        const appSelect = document.getElementById('runner-mobile-app-select');
+        if (!devSelect || !appSelect) return;
+
+        const device = (this._availableDevices || []).find(d => d.id === devSelect.value);
+        if (!device) {
+            appSelect.innerHTML = '<option value="">-- Select Device First --</option>';
+            return;
+        }
+
+        const filteredApps = (this._predefinedApps || []).filter(a => a.platform === device.platform);
+        let html = '<option value="">-- Select Application --</option>';
+        html += filteredApps.map(a =>
+            `<option value="${this._escape(a.package_id)}">${this._escape(a.name)} (${this._escape(a.package_id)})</option>`
+        ).join('');
+        html += '<option value="custom">-- Other (Enter Custom ID) --</option>';
+        appSelect.innerHTML = html;
+        this._runnerOnAppChange();
+    },
+
+    _runnerOnAppChange() {
+        const select = document.getElementById('runner-mobile-app-select');
+        const input = document.getElementById('runner-mobile-app-package');
+        if (!select || !input) return;
+        if (select.value === 'custom') {
+            input.style.display = 'block';
+            input.value = '';
+        } else {
+            input.style.display = 'none';
+            input.value = select.value;
+        }
+    },
+
+    _runnerCancelMobileConfig() {
+        UI.closeModal();
+    },
+
+    _runnerSubmitMobileConfig() {
+        const deviceId = document.getElementById('runner-mobile-device-select').value;
+        const appSelect = document.getElementById('runner-mobile-app-select');
+        const customInput = document.getElementById('runner-mobile-app-package');
+        const provider = document.querySelector('input[name="runnerMobileProvider"]:checked').value;
+
+        if (!deviceId) {
+            UI.toast('Please select a target device', 'warning');
+            return;
+        }
+        const appPackage = appSelect.value === 'custom' ? customInput.value.trim() : appSelect.value;
+        if (!appPackage) {
+            UI.toast('Please select or enter an application package', 'warning');
+            return;
+        }
+
+        const device = (this._availableDevices || []).find(d => d.id === deviceId);
+        if (!device) {
+            UI.toast('Selected device is no longer available', 'error');
+            return;
+        }
+        const app = (this._predefinedApps || []).find(a => a.package_id === appPackage);
+
+        this.config.mobileMissionConfig = {
+            device_id: deviceId,
+            udid: device.udid || deviceId,
+            appium_url: device.appium_url || (provider === 'gads' ? 'https://devicehub.qa.fortinet-us.com/grid' : ''),
+            server_url: device.appium_url || (provider === 'gads' ? 'https://devicehub.qa.fortinet-us.com/grid' : ''),
+            app: appPackage,
+            provider: provider,
+            platform: device.platform,
+            device_label: `${device.name} (${device.version})`,
+            app_label: app ? `${app.name} (${app.package_id})` : appPackage,
+            capabilities: {
+                'platformName': device.platform === 'android' ? 'Android' : 'iOS',
+                'appium:udid': deviceId,
+                'appium:app': appPackage,
+                'appium:automationName': device.platform === 'android' ? 'UiAutomator2' : 'XCUITest',
+            },
+        };
+
+        // Sync the wizard's Mobile OS dropdown to the chosen device's platform so
+        // the Build File extension filter (.apk/.ipa) stays consistent.
+        if (device.platform === 'android' || device.platform === 'ios') {
+            this.config.mobilePlatform = device.platform;
+        }
+
+        UI.closeModal();
+        UI.toast('Mobile mission configured', 'success');
+        this._renderStep1(document.getElementById('runner-step-content'));
     },
 
     _stopRun() {

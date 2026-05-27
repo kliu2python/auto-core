@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import List, Dict, Any
-from app.core.config import client as ai_client
+from app.core.config import AI_TEXT_MODEL, client as ai_client
 
 SERVICES_DIR = Path("app/engine/soar/services")
 SCHEMAS_DIR = Path("app/engine/soar/schemas")
@@ -66,7 +66,7 @@ Raw Steps:
 
         try:
             response = ai_client.chat.completions.create(
-                model="fortiai180",
+                model=AI_TEXT_MODEL,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}

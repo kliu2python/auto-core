@@ -1,7 +1,7 @@
 import base64
 import logging
 from app.models.schemas import InspectionResult
-from app.core.config import client, load_prompt
+from app.core.config import AI_CHAT_MODEL, client, load_prompt
 
 logger = logging.getLogger("Prosecutor")
 logger.setLevel(logging.INFO)
@@ -21,7 +21,7 @@ class Prosecutor:
         
         try:
             res = client.beta.chat.completions.parse(
-                model="fortiai180-multimodal",
+                model=AI_CHAT_MODEL,
                 messages=[{"role": "user", "content": [
                     {"type":"text", "text": prompt}, 
                     {"type":"image_url", "image_url":{"url":f"data:image/png;base64,{b64}"}}

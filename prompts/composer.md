@@ -13,7 +13,7 @@ Based on the "User Request", decide the optimal sequence of blocks to achieve th
 # Rules
 1. **Prefer Deterministic Blocks**: Use existing actions from the Registry whenever possible.
 2. **Handle Dependencies**: Ensure prerequisites are met (e.g., login before creating a user).
-3. **Dynamic Fallback**: If a required step does NOT exist in the Registry, use the `core.web.custom_action` block.
+3. **Dynamic Fallback**: If a required step does NOT exist in the Registry, use the `core.custom_action` block.
     - Set `params` for custom actions with a `goal` string (e.g., `{"goal": "Navigate to the hidden developer settings menu"}`).
 4. **Structured Data**: Ensure all parameters for Registry blocks match their defined schema.
 5. **Contextual Continuity**: Maintain the state across blocks (e.g., if one block navigates to a page, the next should assume that page context).

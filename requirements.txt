@@ -16,6 +16,7 @@ redis
 python-jose[cryptography]
 passlib[bcrypt]
 sqlalchemy
+paramiko
 bcrypt==3.2.0
 docker
 celery[redis]

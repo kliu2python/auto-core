@@ -1,7 +1,7 @@
 from typing import Optional, List, Dict
 from langgraph.graph import StateGraph, END
 from app.models.schemas import StrategicPlan
-from app.core.config import client, load_prompt
+from app.core.config import AI_CHAT_MODEL, client, load_prompt
 from .base import AgentState
 
 class Planner:
@@ -14,11 +14,18 @@ class Planner:
         platform_info = f"Platform: {platform}"
         if platform_config:
             platform_info += f"\nConfiguration: {platform_config}"
+        if platform != "web":
+            platform_info += f"\n\nMobile CLI Usage:\n{load_prompt('agent_mobile.md')}"
         
         project_name = "General"
         
         if credentials:
-            credentials_info = f"Username: {credentials.get('u')}. (Password is available but hidden in logs for security)."
+            parts = []
+            if credentials.get("u"):
+                parts.append(f"Product username: {credentials.get('u')} (password available but hidden).")
+            if credentials.get("eu"):
+                parts.append(f"OTP mailbox: {credentials.get('eu')} via {credentials.get('pop3') or 'default mail server'} (mailbox password available but hidden).")
+            credentials_info = " ".join(parts) if parts else "None provided."
 
         # Fetch Project and Config Map
         from app.core.database import SessionLocal, MetaTestCase, ComposedTestCase, ConfigMap, Group
@@ -52,8 +59,10 @@ class Planner:
             prefixes = []
             if project_name == "FOS": prefixes = ["fgt.", "web.", "core."]
             elif project_name == "FIC": prefixes = ["fic.", "web.", "core."]
-            elif project_name == "FTM": prefixes = ["ftm.", "web.", "core."]
+            elif project_name == "FTM": prefixes = ["ftm.", "mobile.", "web.", "core."]
             else: prefixes = ["core.", "web."]
+            if platform != "web" and "mobile." not in prefixes:
+                prefixes.append("mobile.")
 
             filtered_code_blocks = [b for b in code_blocks if any(b['action'].startswith(p) for p in prefixes)]
             code_list = [f"CODE_ACTION | Action: {b['action']} | Description: {b['description']} | Params: {list(b['parameters'].keys())}" for b in filtered_code_blocks]
@@ -102,7 +111,7 @@ class Planner:
         messages.append({"role": "user", "content": f"{platform_info}\nURL: {url}\nGOAL: {goal}\n\n{prompt}"})
 
         response = client.beta.chat.completions.parse(
-            model="fortiai180-multimodal",
+            model=AI_CHAT_MODEL,
             messages=messages,
             response_format=StrategicPlan,
         )
@@ -124,7 +133,7 @@ class Planner:
                 .replace("{relevant_snippets}", relevant_snippets)
             
             response = client.beta.chat.completions.parse(
-                model="fortiai180-multimodal",
+                model=AI_CHAT_MODEL,
                 messages=[{"role": "system", "content": "Senior QA Architect"}, {"role": "user", "content": prompt}],
                 response_format=StrategicPlan,
             )

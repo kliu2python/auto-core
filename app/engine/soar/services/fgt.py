@@ -1,6 +1,20 @@
 import logging
+import asyncio
+import re
+import socket
 from app.engine.soar.core.driver.base import BaseDriver
-from app.engine.soar.schemas.fgt import FgtWebLoginRequest, FgtAdminCreateRequest, ActionResponse
+from app.engine.soar.schemas.fgt import (
+    ActionResponse,
+    FgtAdminCreateRequest,
+    FgtCliBatchRequest,
+    FgtCliCommandRequest,
+    FgtCliConfigRequest,
+    FgtCliNamedObjectRequest,
+    FgtCliPingRequest,
+    FgtCliRequest,
+    FgtCliRouteLookupRequest,
+    FgtWebLoginRequest,
+)
 
 logger = logging.getLogger("FgtWebService")
 
@@ -83,3 +97,185 @@ class FgtWebService:
             return ActionResponse(success=True, message="Logged out")
         except Exception as e:
             return ActionResponse(success=False, message=str(e))
+
+    async def run_cli_command(self, request: FgtCliCommandRequest) -> ActionResponse:
+        try:
+            output = await self._run_cli(request, [request.command])
+            check = self._verify_cli_output(output, request)
+            if not check.success:
+                return check
+            return ActionResponse(success=True, message="CLI command completed", data={"output": output})
+        except Exception as e:
+            return ActionResponse(success=False, message=str(e))
+
+    async def assert_cli_contains(self, request: FgtCliCommandRequest) -> ActionResponse:
+        return await self.run_cli_command(request)
+
+    async def assert_cli_not_contains(self, request: FgtCliCommandRequest) -> ActionResponse:
+        return await self.run_cli_command(request)
+
+    async def assert_cli_regex(self, request: FgtCliCommandRequest) -> ActionResponse:
+        return await self.run_cli_command(request)
+
+    async def execute_cli_batch(self, request: FgtCliBatchRequest) -> ActionResponse:
+        try:
+            output = await self._run_cli(request, request.commands)
+            return ActionResponse(success=True, message="CLI batch completed", data={"output": output})
+        except Exception as e:
+            return ActionResponse(success=False, message=str(e))
+
+    async def apply_cli_config(self, request: FgtCliConfigRequest) -> ActionResponse:
+        try:
+            output = await self._run_cli(request, request.commands + request.verify_commands)
+            failure_markers = ("Command fail", "Return code -", "parse error", "node_check_object fail")
+            lowered = output.lower()
+            for marker in failure_markers:
+                if marker.lower() in lowered:
+                    return ActionResponse(success=False, message=f"FortiGate rejected config: {marker}", data={"output": output})
+            return ActionResponse(success=True, message="CLI config applied", data={"output": output})
+        except Exception as e:
+            return ActionResponse(success=False, message=str(e))
+
+    async def backup_config(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "show full-configuration", "Configuration captured")
+
+    async def get_system_status(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "get system status", "System status captured")
+
+    async def get_system_performance_status(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "get system performance status", "Performance status captured")
+
+    async def get_interfaces(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "show system interface", "Interfaces captured")
+
+    async def get_interface(self, request: FgtCliNamedObjectRequest) -> ActionResponse:
+        return await self._single_cli(request, f'show system interface "{request.name}"', "Interface captured")
+
+    async def get_firewall_policies(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "show firewall policy", "Firewall policies captured")
+
+    async def get_firewall_policy(self, request: FgtCliNamedObjectRequest) -> ActionResponse:
+        return await self._single_cli(request, f"show firewall policy {request.name}", "Firewall policy captured")
+
+    async def get_static_routes(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "show router static", "Static routes captured")
+
+    async def get_routing_table(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "get router info routing-table all", "Routing table captured")
+
+    async def lookup_route(self, request: FgtCliRouteLookupRequest) -> ActionResponse:
+        return await self._single_cli(request, f"get router info routing-table details {request.destination}", "Route lookup captured")
+
+    async def get_vpn_ipsec_status(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "diagnose vpn tunnel list", "IPsec VPN status captured")
+
+    async def get_sdwan_status(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "diagnose sys sdwan service", "SD-WAN status captured")
+
+    async def get_ha_status(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "get system ha status", "HA status captured")
+
+    async def get_admins(self, request: FgtCliRequest) -> ActionResponse:
+        return await self._single_cli(request, "show system admin", "Admins captured")
+
+    async def ping(self, request: FgtCliPingRequest) -> ActionResponse:
+        commands = [
+            f"execute ping-options repeat-count {request.count}",
+            f"execute ping {request.target}",
+        ]
+        try:
+            output = await self._run_cli(request, commands)
+            failed = " 0% packet loss" not in output and "0% packet loss" not in output
+            if request.expect_success and failed:
+                return ActionResponse(success=False, message="Ping did not report 0% packet loss", data={"output": output})
+            return ActionResponse(success=True, message="Ping completed", data={"output": output})
+        except Exception as e:
+            return ActionResponse(success=False, message=str(e))
+
+    async def _single_cli(self, request: FgtCliRequest, command: str, message: str) -> ActionResponse:
+        try:
+            output = await self._run_cli(request, [command])
+            return ActionResponse(success=True, message=message, data={"output": output})
+        except Exception as e:
+            return ActionResponse(success=False, message=str(e))
+
+    def _verify_cli_output(self, output: str, request: FgtCliCommandRequest) -> ActionResponse:
+        for needle in request.expected_contains:
+            if needle not in output:
+                return ActionResponse(success=False, message=f"CLI output missing expected text: {needle}", data={"output": output})
+        for needle in request.expected_not_contains:
+            if needle in output:
+                return ActionResponse(success=False, message=f"CLI output contained forbidden text: {needle}", data={"output": output})
+        if request.expected_regex and not re.search(request.expected_regex, output, re.MULTILINE):
+            return ActionResponse(success=False, message=f"CLI output did not match regex: {request.expected_regex}", data={"output": output})
+        return ActionResponse(success=True, message="CLI output verified", data={"output": output})
+
+    async def _run_cli(self, request: FgtCliRequest, commands: list[str]) -> str:
+        if request.protocol == "telnet":
+            return await asyncio.to_thread(self._run_telnet, request, commands)
+        return await asyncio.to_thread(self._run_ssh, request, commands)
+
+    def _run_ssh(self, request: FgtCliRequest, commands: list[str]) -> str:
+        try:
+            import paramiko
+        except ImportError as exc:
+            raise RuntimeError("SSH CLI blocks require the 'paramiko' package") from exc
+
+        port = request.port or 22
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        client.connect(
+            request.host,
+            port=port,
+            username=request.username,
+            password=request.password,
+            timeout=request.timeout,
+            look_for_keys=False,
+            allow_agent=False,
+        )
+        try:
+            channel = client.invoke_shell()
+            channel.settimeout(request.timeout)
+            output = self._read_ssh_until_idle(channel, request.timeout)
+            for command in commands:
+                channel.send(command + "\n")
+                output += self._read_ssh_until_idle(channel, request.timeout)
+            return output
+        finally:
+            client.close()
+
+    def _read_ssh_until_idle(self, channel, timeout: int) -> str:
+        import time
+
+        end = time.time() + timeout
+        idle_deadline = time.time() + 0.8
+        chunks = []
+        while time.time() < end:
+            if channel.recv_ready():
+                data = channel.recv(65535).decode("utf-8", errors="replace")
+                chunks.append(data)
+                idle_deadline = time.time() + 0.8
+            elif time.time() > idle_deadline:
+                break
+            else:
+                time.sleep(0.1)
+        return "".join(chunks)
+
+    def _run_telnet(self, request: FgtCliRequest, commands: list[str]) -> str:
+        try:
+            import telnetlib
+        except ImportError as exc:
+            raise RuntimeError("Telnet is not available in this Python runtime") from exc
+
+        port = request.port or 23
+        output = []
+        with telnetlib.Telnet(request.host, port, request.timeout) as tn:
+            tn.read_until(b"login: ", request.timeout)
+            tn.write(request.username.encode("utf-8") + b"\n")
+            tn.read_until(b"Password: ", request.timeout)
+            tn.write(request.password.encode("utf-8") + b"\n")
+            output.append(tn.read_until(b"#", request.timeout).decode("utf-8", errors="replace"))
+            for command in commands:
+                tn.write(command.encode("utf-8") + b"\n")
+                output.append(tn.read_until(b"#", request.timeout).decode("utf-8", errors="replace"))
+        return "\n".join(output)

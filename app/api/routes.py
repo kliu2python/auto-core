@@ -4,8 +4,10 @@ import asyncio
 import shutil
 import base64
 import os
+import secrets
 import traceback
 import logging
+import subprocess
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from pathlib import Path
@@ -24,11 +26,154 @@ from app.engine.docker_executor import DockerManager
 from app.engine.soar.registry import registry
 from app.core.config import SCRIPTS_DIR, KNOWLEDGE_DIR, REPORTS_DIR, SECRET_KEY, ALGORITHM, redis_client
 from app.core.auth import verify_password, get_password_hash, create_access_token, get_user
-from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun, MetaTestCase, ComposedTestCase, ConfigMap, TestCaseHistory, TestCaseRun
+from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun, MetaTestCase, ComposedTestCase, ConfigMap, TestCaseHistory, TestCaseRun, TaskExecutionState
+from app.engine.reliability import execution_state_to_summary
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token", auto_error=False)
 logger = logging.getLogger(__name__)
+
+def _task_detail_payload(task: Task, execution_state: Optional[TaskExecutionState] = None, include_private: bool = True) -> Dict[str, Any]:
+    payload = {
+        "id": task.id,
+        "url": task.url,
+        "mission": task.mission,
+        "goal": task.goal,
+        "status": task.status,
+        "plan": json.loads(task.plan) if task.plan else None,
+        "is_public": task.is_public,
+        "enable_uiux": task.enable_uiux,
+        "generation_mode": task.generation_mode,
+        "failure_reason": task.failure_reason,
+        "group_id": task.group_id,
+        "group": task.group.name if task.group else "Global",
+        "started_at": task.started_at.isoformat() if task.started_at else None,
+        "finished_at": task.finished_at.isoformat() if task.finished_at else None,
+        "video_url": _task_video_url(task.id) or task.video_url,
+        "execution_state": execution_state_to_summary(execution_state),
+        "share_token": task.share_token if include_private else None,
+    }
+    if include_private:
+        payload.update({
+            "credential_id": task.credential_id,
+            "credential": {"name": task.credential.name} if task.credential else None,
+            "config_map_id": task.config_map_id,
+            "config_map": {"name": task.config_map.name} if task.config_map else None,
+        })
+    else:
+        payload.update({
+            "credential_id": None,
+            "credential": None,
+            "config_map_id": None,
+            "config_map": None,
+        })
+    return payload
+
+def _extract_json_payload(text: str) -> Dict[str, Any]:
+    text = text.strip()
+    for marker in ("{", "["):
+        idx = text.find(marker)
+        if idx >= 0:
+            return json.loads(text[idx:])
+    raise ValueError("agent-mobile returned no JSON payload")
+
+def _run_agent_mobile_json(*args: str, timeout_s: int = 30) -> Dict[str, Any]:
+    cmd = ["agent-mobile", *args, "--json"]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="agent-mobile CLI is not installed in the server container.",
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"agent-mobile {' '.join(args)} timed out.",
+        ) from exc
+
+    output = result.stdout or result.stderr
+    if result.returncode != 0:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"agent-mobile {' '.join(args)} failed: {output.strip()}",
+        )
+    try:
+        payload = _extract_json_payload(output)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"agent-mobile {' '.join(args)} returned invalid JSON: {output.strip()}",
+        ) from exc
+    return payload if isinstance(payload, dict) else {"items": payload}
+
+def _normalize_agent_mobile_device(device: Dict[str, Any]) -> Dict[str, Any]:
+    provider_device_id = device.get("provider_device_id") or device.get("udid") or str(device.get("id", ""))
+    raw_info = ((device.get("raw_payload") or {}).get("raw_payload") or {}).get("info") or {}
+    is_available = bool(device.get("is_available"))
+    return {
+        "id": provider_device_id,
+        "name": device.get("name") or provider_device_id,
+        "platform": str(device.get("platform") or "unknown").lower(),
+        "version": device.get("version") or device.get("os_version") or raw_info.get("os_version") or "unknown",
+        "status": "available" if is_available else "busy",
+        "udid": device.get("udid") or provider_device_id,
+        "provider": device.get("provider") or "",
+        "pool": device.get("pool_id") or "",
+        "owner": device.get("owner_id") or "",
+        "appium_url": device.get("appium_url") or device.get("server_url") or raw_info.get("appium_url") or raw_info.get("server_url"),
+        "agent_mobile": {
+            "id": device.get("id"),
+            "is_available": is_available,
+            "has_appium_session": bool(device.get("has_appium_session")),
+            "is_appium_up": bool(device.get("is_appium_up")),
+            "lease_expires_at": device.get("lease_expires_at"),
+            "session_worker_id": device.get("session_worker_id"),
+            "session_id": device.get("session_id"),
+            "last_seen_at": device.get("last_seen_at"),
+        },
+    }
+
+def _agent_mobile_devices() -> List[Dict[str, Any]]:
+    payload = _run_agent_mobile_json("devices")
+    return [_normalize_agent_mobile_device(d) for d in payload.get("devices", [])]
+
+def _find_agent_mobile_device(device_id: str) -> Optional[Dict[str, Any]]:
+    for device in _agent_mobile_devices():
+        raw = device.get("agent_mobile", {})
+        candidates = {
+            str(device.get("id", "")),
+            str(device.get("udid", "")),
+            str(raw.get("id", "")),
+            str(raw.get("provider_device_id", "")),
+            str(raw.get("udid", "")),
+        }
+        if device_id in candidates:
+            return device
+    return None
+
+async def _ensure_mobile_resource_available(device_id: str) -> Optional[Dict[str, Any]]:
+    device = await asyncio.to_thread(_find_agent_mobile_device, device_id)
+    if not device:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "message": f"agent-mobile devices did not return mobile resource {device_id}.",
+                "resource_id": device_id,
+                "source": "agent-mobile devices",
+            },
+        )
+    if device.get("status") != "available":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": f"agent-mobile devices reports {device_id} is {device.get('status', 'unavailable')}.",
+                "resource_id": device_id,
+                "source": "agent-mobile devices",
+                "device": device,
+            },
+        )
+    return device
 
 # --- Auth Dependencies ---
 async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
@@ -146,23 +291,7 @@ async def reply_to_issue(issue_id: int, content: str = Body(..., embed=True), db
 
 @router.get("/mobile/available-devices")
 async def list_available_mobile_devices():
-    from app.engine.soar.core.mobile.clients import GADSClient, EmulatorCloudClient
-    gads = GADSClient()
-    ec = EmulatorCloudClient()
-    
-    # Run in parallel
-    g_task = gads.get_available_devices()
-    e_task = ec.get_active_emulators()
-    
-    g_devices, e_devices = await asyncio.gather(g_task, e_task, return_exceptions=True)
-    
-    results = []
-    if isinstance(g_devices, list): results.extend([d.model_dump() for d in g_devices])
-    if isinstance(e_devices, list): results.extend([d.model_dump() for d in e_devices])
-    
-    await gads.close()
-    await ec.close()
-    return results
+    return await asyncio.to_thread(_agent_mobile_devices)
 
 @router.delete("/issues/{issue_id}")
 async def delete_issue(issue_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -180,7 +309,7 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = 
         raise HTTPException(status_code=400, detail="User not found")
     if not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(status_code=400, detail="Incorrect password")
-    return {"access_token": create_access_token(data={"sub": user.username}), "token_type": "bearer", "role": user.role}
+    return {"access_token": create_access_token(data={"sub": user.username, "role": user.role}), "token_type": "bearer", "role": user.role}
 
 @router.get("/groups/list")
 async def list_groups(db: Session = Depends(get_db), current_user: Optional[User] = Depends(get_current_user_optional)):
@@ -208,18 +337,19 @@ from fastapi import APIRouter, Depends, HTTPException, status, Body, WebSocket, 
 
 @router.post("/tasks")
 async def create_task(
-    url: str = Form(...), 
-    goal: str = Form(...), 
-    group_id: int = Form(...), 
-    platform: str = Form("web"), 
-    platform_config: Optional[str] = Form(None), 
-    credential_id: Optional[int] = Form(None), 
-    config_map_id: Optional[int] = Form(None), 
-    is_public: bool = Form(False), 
+    url: str = Form(...),
+    goal: str = Form(...),
+    mission: str = Form(""),
+    group_id: int = Form(...),
+    platform: str = Form("web"),
+    platform_config: Optional[str] = Form(None),
+    credential_id: Optional[str] = Form(None),
+    config_map_id: Optional[str] = Form(None),
+    is_public: bool = Form(False),
     generation_mode: str = Form("fuzzy"),
     enable_uiux: bool = Form(True),
     app_file: Optional[UploadFile] = File(None),
-    db: Session = Depends(get_db), 
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     # Authorization Check
@@ -230,10 +360,20 @@ async def create_task(
             detail="You do not have permission to create a mission in this group."
         )
 
+    # Process optional integer IDs from Form strings
+    final_credential_id = None
+    if credential_id and credential_id.lower() != "null":
+        try: final_credential_id = int(credential_id)
+        except: pass
+
+    final_config_map_id = None
+    if config_map_id and config_map_id.lower() != "null":
+        try: final_config_map_id = int(config_map_id)
+        except: pass
+
     # Enforce 60 char limit on mission
     if mission:
         mission = mission[:60]
-
     # 1. Immediately create PENDING record
     task_id = f"task_{uuid.uuid4().hex[:8]}"
     report_dir = REPORTS_DIR / task_id
@@ -260,16 +400,29 @@ async def create_task(
                 final_platform_config = json.dumps(config_data)
             except: pass
 
-    # 1. Immediately create PENDING record
+    # Check live mobile availability. Do not lock during planning; the worker
+    # only needs exclusive access once execution starts.
+    if platform != "web" and final_platform_config:
+        try:
+            config_data = json.loads(final_platform_config)
+            device_id = config_data.get("device_id")
+            if device_id:
+                await _ensure_mobile_resource_available(device_id)
+        except HTTPException: raise
+        except Exception as e:
+            logger.error(f"Failed to check mobile resource availability: {e}")
+
+    # 2. Create Task record
     new_task = Task(
         id=task_id, 
+        mission=mission,
         url=url, 
         goal=goal, 
         group_id=group_id, 
         platform=platform,
         platform_config=final_platform_config,
-        credential_id=credential_id,
-        config_map_id=config_map_id,
+        credential_id=final_credential_id,
+        config_map_id=final_config_map_id,
         creator_id=current_user.id,
         status="planning",
         is_public=is_public,
@@ -278,9 +431,9 @@ async def create_task(
     )
     db.add(new_task); db.commit()
 
-    # 2. Asynchronously send to MQ for AI plan generation
+    # 3. Asynchronously send to MQ for AI plan generation
     from app.engine.worker import generate_planning_task
-    generate_planning_task.delay(url, goal, task_id, generation_mode, config_map_id)
+    generate_planning_task.delay(url, goal, task_id, generation_mode, final_config_map_id)
 
     return {"status": "planning_dispatched", "task_id": task_id}
 
@@ -308,6 +461,11 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
             )
         ).all()
 
+    state_by_task = {
+        s.task_id: s
+        for s in db.query(TaskExecutionState).filter(TaskExecutionState.task_id.in_([t.id for t in tasks])).all()
+    } if tasks else {}
+
     return [{
         "id": t.id,
         "mission": t.mission,
@@ -319,34 +477,18 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
         "created_at": t.created_at.isoformat(),
         "started_at": t.started_at.isoformat() if t.started_at else None,
         "finished_at": t.finished_at.isoformat() if t.finished_at else None,
+        "video_url": t.video_url,
         "report_url": t.report_url,
         "is_public": t.is_public,
-        "failure_reason": t.failure_reason
+        "failure_reason": t.failure_reason,
+        "execution_state": execution_state_to_summary(state_by_task.get(t.id))
     } for t in tasks]
 @router.get("/tasks/{task_id}")
 async def get_task_detail(task_id: str, db: Session = Depends(get_db)):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task: raise HTTPException(status_code=404)
-    return {
-        "id": task.id,
-        "url": task.url,
-        "mission": task.mission,
-        "goal": task.goal,
-        "status": task.status,
-        "plan": json.loads(task.plan) if task.plan else None,
-        "is_public": task.is_public,
-        "enable_uiux": task.enable_uiux,
-        "generation_mode": task.generation_mode,
-        "failure_reason": task.failure_reason,
-        "group_id": task.group_id,
-        "group": task.group.name if task.group else "Global",
-        "credential_id": task.credential_id,
-        "credential": {"name": task.credential.name} if task.credential else None,
-        "config_map_id": task.config_map_id,
-        "config_map": {"name": task.config_map.name} if task.config_map else None,
-        "started_at": task.started_at.isoformat() if task.started_at else None,
-        "finished_at": task.finished_at.isoformat() if task.finished_at else None
-    }
+    execution_state = db.query(TaskExecutionState).filter(TaskExecutionState.task_id == task_id).first()
+    return _task_detail_payload(task, execution_state, include_private=True)
 
 @router.put("/tasks/{task_id}/share")
 async def share_task(task_id: str, is_public: bool = Body(..., embed=True), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -358,6 +500,63 @@ async def share_task(task_id: str, is_public: bool = Body(..., embed=True), db: 
     task.is_public = is_public
     db.commit()
     return {"status": "success", "is_public": task.is_public}
+
+def _build_share_url(request: Request, token: str) -> str:
+    return str(request.base_url).rstrip("/") + f"/static/index.html?share={token}"
+
+def _task_video_url(task_id: str) -> Optional[str]:
+    candidates = [
+        REPORTS_DIR / task_id / filename
+        for filename in ("execution.mp4", "recording.mp4", "execution.webm")
+    ]
+    existing = [path for path in candidates if path.exists()]
+    if existing:
+        newest = max(existing, key=lambda path: path.stat().st_mtime)
+        return f"/reports/{task_id}/{newest.name}"
+    return None
+
+def _new_share_token(db: Session) -> str:
+    for _ in range(10):
+        token = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]
+        if not db.query(Task).filter(Task.share_token == token).first():
+            return token
+    raise HTTPException(status_code=500, detail="Unable to generate unique share token")
+
+@router.post("/tasks/{task_id}/share-link")
+async def create_task_share_link(task_id: str, request: Request, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task: raise HTTPException(status_code=404)
+    if task.creator_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized to share this mission")
+
+    if not task.share_token:
+        task.share_token = _new_share_token(db)
+        task.share_created_at = datetime.utcnow()
+        db.commit()
+    return {
+        "status": "success",
+        "share_token": task.share_token,
+        "share_url": _build_share_url(request, task.share_token),
+    }
+
+@router.delete("/tasks/{task_id}/share-link")
+async def revoke_task_share_link(task_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task: raise HTTPException(status_code=404)
+    if task.creator_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized to revoke this mission link")
+
+    task.share_token = None
+    task.share_created_at = None
+    db.commit()
+    return {"status": "success"}
+
+@router.get("/public/tasks/{share_token}")
+async def get_public_task_detail(share_token: str, db: Session = Depends(get_db)):
+    task = db.query(Task).filter(Task.share_token == share_token).first()
+    if not task: raise HTTPException(status_code=404, detail="Shared mission not found")
+    execution_state = db.query(TaskExecutionState).filter(TaskExecutionState.task_id == task.id).first()
+    return _task_detail_payload(task, execution_state, include_private=False)
 
 class ExecutionRequest(BaseModel):
     plan_data: Optional[Dict[str, Any]] = None
@@ -372,6 +571,17 @@ async def run_task(task_id: str, body: ExecutionRequest = Body(...), db: Session
     if task.creator_id != current_user.id and current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Not authorized to execute this mission")
     
+    if task.platform != "web" and task.platform_config:
+        try:
+            config_data = json.loads(task.platform_config)
+            device_id = config_data.get("device_id")
+            if device_id:
+                await _ensure_mobile_resource_available(device_id)
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to check mobile resource for execution: {e}")
+
     task.status = "running"
     if body.plan_data:
         task.plan = json.dumps(body.plan_data)
@@ -388,6 +598,7 @@ async def run_task(task_id: str, body: ExecutionRequest = Body(...), db: Session
 async def get_task_report(task_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task: raise HTTPException(status_code=404)
+    execution_state = db.query(TaskExecutionState).filter(TaskExecutionState.task_id == task_id).first()
     
     # 4. Official Script Content (Resolve early so it's always available)
     python_source = None
@@ -425,7 +636,9 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
             "timeline": [],
             "python_source": python_source,
             "external_id": task.external_id,
-            "status": task.status
+            "status": task.status,
+            "video_url": _task_video_url(task.id) or task.video_url,
+            "execution_state": execution_state_to_summary(execution_state),
         }
     
     history = []
@@ -534,8 +747,19 @@ async def get_task_report(task_id: str, db: Session = Depends(get_db), current_u
         "timeline": timeline,
         "python_source": python_source,
         "external_id": task.external_id,
-        "status": task.status
+        "status": task.status,
+        "video_url": _task_video_url(task.id) or task.video_url,
+        "execution_state": execution_state_to_summary(execution_state),
     }
+
+@router.get("/public/tasks/{share_token}/report")
+async def get_public_task_report(share_token: str, db: Session = Depends(get_db)):
+    task = db.query(Task).filter(Task.share_token == share_token).first()
+    if not task: raise HTTPException(status_code=404, detail="Shared mission not found")
+    report = await get_task_report(task.id, db, current_user=None)
+    report["external_id"] = None
+    report["python_source"] = None
+    return report
 from app.engine.compiler.lego_forge import LegoForge, ExtractionRequest
 
 @router.post("/compiler/extract")
@@ -570,16 +794,29 @@ async def list_legos(db: Session = Depends(get_db)):
         })
         
     # 2. From Code Registry (Service Actions)
+    registry.reload()
+    from app.core.database import MobileApp
+    ios_app_names = [
+        app.name
+        for app in db.query(MobileApp).filter(MobileApp.platform == "ios").order_by(MobileApp.name).all()
+    ]
+
     code_blocks = registry.get_available_blocks()
     for b in code_blocks:
+        parameters = b["parameters"]
+        if b["action"].startswith("mobile.") and "app_name" in parameters and ios_app_names:
+            parameters = dict(parameters)
+            parameters["app_name"] = dict(parameters["app_name"])
+            parameters["app_name"]["enum"] = ios_app_names
+
         results.append({
             "id": f"code.{b['action']}",
             "name": b['action'],
             "source": "code",
             "type": "action",
             "tags": ["SYSTEM", b['action'].split('.')[0].upper()],
-            "parameters": b['parameters'],
-            "steps": {"parameters": b['parameters']},
+            "parameters": parameters,
+            "steps": {"parameters": parameters},
             "description": b['description']
         })
         
@@ -977,8 +1214,9 @@ async def delete_case_history(case_id: str, db: Session = Depends(get_db), curre
         # Permission check: Only owner or admin can delete
         if task.creator_id != current_user.id and current_user.role != "admin":
             continue # Skip tasks user doesn't own
-            
+
         db.delete(task)
+
         # Cleanup reports
         task_dir = REPORTS_DIR / task.id
         if task_dir.exists() and task_dir.is_dir():
@@ -1155,6 +1393,7 @@ async def _run_case(config):
         
         # Initialize driver for Lego blocks
         runner.driver.credentials = config.get("credentials", {{}})
+        runner.driver.platform_config = config.get("platform_config", {{}})
 """
     for i, s in enumerate(steps):
         desc = s.get('description', s.get('thought', 'Step')).replace("'", "\\'")
@@ -1261,6 +1500,7 @@ async def execute_case(
     case_id: str,
     url: Optional[str] = Body(None),
     credential_id: Optional[int] = Body(None),
+    platform_config: Optional[str] = Body(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -1272,15 +1512,28 @@ async def execute_case(
     user_group_ids = [g.id for g in current_user.groups]
     if current_user.role != "admin" and case.group_id not in user_group_ids:
         raise HTTPException(status_code=403, detail="You do not have permission to execute this test case.")
-    
+
+    run_id = f"run_{uuid.uuid4().hex[:8]}"
+
+    # Check and lock mobile resource for the actual execution window.
+    final_platform_config = platform_config or case.platform_config
+
+    if case.platform != "web" and final_platform_config:
+        try:
+            config_data = json.loads(final_platform_config)
+            device_id = config_data.get("device_id")
+            if device_id:
+                await _ensure_mobile_resource_available(device_id)
+        except HTTPException: raise
+        except Exception as e:
+            logger.error(f"Failed to lock mobile resource: {e}")
+
     # Ensure script exists
     generate_case_script(case, db)
 
-    run_id = f"run_{uuid.uuid4().hex[:8]}"
-    
     # Use provided values or defaults from case
     final_url = url or case.url
-    
+
     new_run = TestCaseRun(
         id=run_id,
         case_id=case.id,
@@ -1289,15 +1542,15 @@ async def execute_case(
         creator_id=current_user.id,
         group_id=case.group_id,
         credential_id=credential_id,
+        platform_config=final_platform_config,
         started_at=datetime.utcnow()
     )
     db.add(new_run); db.commit()
 
     from app.engine.worker import execute_test_case_task
     execute_test_case_task.delay(run_id)
-    
-    return {"status": "dispatched", "run_id": run_id}
 
+    return {"status": "dispatched", "run_id": run_id}
 @router.get("/test-runs")
 async def list_test_runs(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     query = db.query(TestCaseRun)
@@ -1421,8 +1674,8 @@ async def get_history_stats(db: Session = Depends(get_db), current_user: User = 
 
 @router.get("/health/ai-server")
 async def check_ai_server():
-    from app.core.config import client
-    # Targeting the standard /models endpoint for a real "is the AI service up" check
+    from app.core.config import AI_CHAT_MODEL, client
+
     models_url = str(client.base_url).rstrip("/") + "/models"
     headers = {"Authorization": f"Bearer {client.api_key}"}
     try:
@@ -1431,11 +1684,47 @@ async def check_ai_server():
             resp = await c.get(models_url, headers=headers)
             duration = (datetime.now() - start_time).total_seconds()
 
-            if resp.status_code == 200:
-                if duration > 2.0: return {"status": "unstable", "latency": duration}
-                return {"status": "connected", "latency": duration}
+            if resp.status_code != 200:
+                return {
+                    "status": "disconnected",
+                    "code": resp.status_code,
+                    "msg": "Auth or API Error",
+                }
+
+            try:
+                payload = resp.json()
+            except ValueError:
+                return {
+                    "status": "disconnected",
+                    "code": resp.status_code,
+                    "msg": "Invalid /models response",
+                }
+
+            if isinstance(payload, list):
+                model_entries = payload
+            elif isinstance(payload, dict):
+                model_entries = payload.get("data") or payload.get("models") or []
             else:
-                return {"status": "disconnected", "code": resp.status_code, "msg": "Auth or API Error"}
+                model_entries = []
+            available_models = {
+                entry
+                if isinstance(entry, str)
+                else entry.get("id") or entry.get("name") or entry.get("model")
+                for entry in model_entries
+                if isinstance(entry, (dict, str))
+            }
+
+            if AI_CHAT_MODEL not in available_models:
+                return {
+                    "status": "disconnected",
+                    "code": 400,
+                    "msg": f"Configured model '{AI_CHAT_MODEL}' is not available",
+                    "model": AI_CHAT_MODEL,
+                }
+
+            if duration > 2.0:
+                return {"status": "unstable", "latency": duration, "model": AI_CHAT_MODEL}
+            return {"status": "connected", "latency": duration, "model": AI_CHAT_MODEL}
     except Exception as e:
         return {"status": "disconnected", "error": str(e)}
 
@@ -1759,7 +2048,7 @@ async def task_websocket(websocket: WebSocket, task_id: str, token: str):
                         db.commit()
                     db.close()
 
-                if data.get("status") in ["completed", "failed"]:
+                if data.get("status") in ["completed", "achieved", "failed"]:
                     break
             await asyncio.sleep(0.1)
     except: pass
@@ -1964,22 +2253,46 @@ async def list_credentials(db: Session = Depends(get_db), current_user: User = D
     return [{
         "id": c.id, "name": c.name, "username": c.username, "password": c.password, 
         "email_user": c.email_user, "email_pass": c.email_pass,
+        "pop3_server": c.pop3_server or "pop.gmail.com",
         "group": c.group.name, "group_id": c.group_id
     } for c in creds]
 
+def _normalize_optional_secret(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    value = value.strip()
+    return value or None
+
+def _validate_credential_pairs(u: Optional[str], p: Optional[str], email_u: Optional[str], email_p: Optional[str]) -> None:
+    has_product = bool(u) or bool(p)
+    has_email = bool(email_u) or bool(email_p)
+    if has_product and not (u and p):
+        raise HTTPException(status_code=400, detail="Product username and password must be provided together")
+    if has_email and not (email_u and email_p):
+        raise HTTPException(status_code=400, detail="OTP email and password must be provided together")
+    if not has_product and not has_email:
+        raise HTTPException(status_code=400, detail="Provide product credentials, OTP email credentials, or both")
+
 @router.post("/credentials")
-async def create_credential(name: str = Body(...), u: str = Body(...), p: str = Body(...), email_u: str = Body(None), email_p: str = Body(None), group_id: int = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def create_credential(name: str = Body(...), u: Optional[str] = Body(None), p: Optional[str] = Body(None), email_u: Optional[str] = Body(None), email_p: Optional[str] = Body(None), pop3_server: Optional[str] = Body("pop.gmail.com"), group_id: int = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     # Verify user belongs to group or is admin
     if current_user.role != "admin" and group_id not in [g.id for g in current_user.groups]:
         raise HTTPException(status_code=403, detail="Not a member of this group")
-    
-    new_cred = Credential(name=name, username=u, password=p, email_user=email_u, email_pass=email_p, group_id=group_id)
+
+    u = _normalize_optional_secret(u)
+    p = _normalize_optional_secret(p)
+    email_u = _normalize_optional_secret(email_u)
+    email_p = _normalize_optional_secret(email_p)
+    pop3_server = _normalize_optional_secret(pop3_server) or "pop.gmail.com"
+    _validate_credential_pairs(u, p, email_u, email_p)
+
+    new_cred = Credential(name=name, username=u, password=p, email_user=email_u, email_pass=email_p, pop3_server=pop3_server, group_id=group_id)
     db.add(new_cred); db.commit()
     return {"status": "success"}
 
 @router.put("/credentials/{cred_id}")
-async def update_credential(cred_id: int, name: str = Body(...), u: str = Body(...), p: str = Body(None), email_u: str = Body(None), email_p: str = Body(None), group_id: int = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Update an existing credential. Password (p) is optional - leave unchanged if not provided."""
+async def update_credential(cred_id: int, name: str = Body(...), u: Optional[str] = Body(None), p: Optional[str] = Body(None), email_u: Optional[str] = Body(None), email_p: Optional[str] = Body(None), pop3_server: Optional[str] = Body("pop.gmail.com"), group_id: int = Body(...), clear_product: bool = Body(False), clear_email: bool = Body(False), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Update an existing credential. Password fields can be cleared explicitly."""
     cred = db.query(Credential).get(cred_id)
     if not cred:
         raise HTTPException(status_code=404, detail="Credential not found")
@@ -1989,12 +2302,24 @@ async def update_credential(cred_id: int, name: str = Body(...), u: str = Body(.
         raise HTTPException(status_code=403, detail="Not authorized to update this credential")
 
     # Update fields
+    u = _normalize_optional_secret(u)
+    p = _normalize_optional_secret(p)
+    email_u = _normalize_optional_secret(email_u)
+    email_p = _normalize_optional_secret(email_p)
+    pop3_server = _normalize_optional_secret(pop3_server) or "pop.gmail.com"
+
+    final_u = None if clear_product else u
+    final_p = None if clear_product else (p if p is not None else cred.password)
+    final_email_u = None if clear_email else email_u
+    final_email_p = None if clear_email else (email_p if email_p is not None else cred.email_pass)
+    _validate_credential_pairs(final_u, final_p, final_email_u, final_email_p)
+
     cred.name = name
-    cred.username = u
-    if p:  # Only update password if provided
-        cred.password = p
-    cred.email_user = email_u
-    cred.email_pass = email_p
+    cred.username = final_u
+    cred.password = final_p
+    cred.email_user = final_email_u
+    cred.email_pass = final_email_p
+    cred.pop3_server = pop3_server
     cred.group_id = group_id
     db.commit()
     return {"status": "success"}
@@ -2082,33 +2407,64 @@ async def delete_mobile_app(app_id: int, db: Session = Depends(get_db), current_
 
 @router.get("/admin/logs")
 async def get_admin_logs(
-    q: Optional[str] = None, 
-    level: Optional[str] = None, 
+    q: Optional[str] = None,
+    level: Optional[str] = None,
     task_id: Optional[str] = None,
-    limit: int = 200,
-    db: Session = Depends(get_db), 
+    page: int = 1,
+    page_size: int = 100,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin only")
-    
-    from app.core.database import AuditLog
-    query = db.query(AuditLog)
-    
+
+    # If no search query is provided, return empty as per requirement
+    if not q and not task_id:
+        return {"items": [], "total": 0}
+
+    from sqlalchemy import or_, func
+    from app.core.database import AuditLog, Task, TestCaseRun
+
+    # Filter only for logs with a task_id (Missions and Runs)
+    query = db.query(AuditLog).filter(AuditLog.task_id.isnot(None))
+
     if q:
-        query = query.filter(AuditLog.message.contains(q))
-    if level:
-        query = query.filter(AuditLog.level == level)
+        # User requested to search by ID specifically OR keyword in message
+        query = query.filter(or_(
+            AuditLog.task_id == q,
+            AuditLog.task_id.contains(q),
+            AuditLog.message.contains(q)
+        ))
+
     if task_id:
         query = query.filter(AuditLog.task_id == task_id)
-        
-    logs = query.order_by(AuditLog.created_at.desc()).limit(limit).all()
-    
-    return [{
-        "id": l.id,
-        "task_id": l.task_id,
-        "level": l.level,
-        "module": l.module,
-        "message": l.message,
-        "created_at": l.created_at.isoformat()
-    } for l in logs]
+
+    if level:
+        query = query.filter(AuditLog.level == level)
+
+    total = query.count()
+    logs = query.order_by(AuditLog.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+
+    # Post-process to add mission/case context
+    results = []
+    for l in logs:
+        context = "Mission" if l.task_id.startswith("task_") else "Run"
+        # Fetch detailed context if possible
+        if l.task_id.startswith("task_"):
+            t = db.query(Task).filter(Task.id == l.task_id).first()
+            if t: context = f"Mission: {t.goal[:40]}..."
+        elif l.task_id.startswith("run_"):
+            r = db.query(TestCaseRun).filter(TestCaseRun.id == l.task_id).first()
+            if r and r.case: context = f"Run: {r.case.name}"
+
+        results.append({
+            "id": l.id,
+            "task_id": l.task_id,
+            "level": l.level,
+            "module": l.module,
+            "message": l.message,
+            "context": context,
+            "created_at": l.created_at.isoformat()
+        })
+
+    return {"items": results, "total": total}

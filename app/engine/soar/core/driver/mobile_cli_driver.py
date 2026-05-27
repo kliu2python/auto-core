@@ -3,6 +3,8 @@ import base64
 import asyncio
 import logging
 import time
+import shlex
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, List
 
@@ -24,15 +26,22 @@ class MobileCLIDriver(BaseDriver):
         self.action_counter = 0
         self._lock = asyncio.Lock()
         self.current_lego = None
+        self._claimed = False
 
     @property
     def session_id(self) -> str: return self._session_id
 
     async def run_cmd(self, cmd: str) -> str:
         async with self._lock:
-            res = DockerManager.run_command(self.task_id, f"agent-mobile {cmd}")
+            exit_code, res = DockerManager.run_command_ex(self.task_id, f"agent-mobile {cmd}")
+            # Track execution logs in the centralized log center
+            logger.info(f"[MobileCLI:{self.task_id}] Command: {cmd}")
+            for line in res.splitlines():
+                if line.strip():
+                    logger.info(f"[MobileCLI:{self.task_id}] Output: {line.strip()}")
+
             # The CLI might return error messages that we need to catch
-            if "Error:" in res or "✗" in res or "exception" in res.lower():
+            if exit_code not in (None, 0) or "Error:" in res or "✗" in res or "exception" in res.lower():
                 raise RuntimeError(f"Mobile CLI action failed: {res}")
             return res.strip()
 
@@ -75,28 +84,13 @@ class MobileCLIDriver(BaseDriver):
         """Initializes the agent-mobile CLI configuration and connection."""
         logger.info(f"Initializing MobileCLIDriver for task {self.task_id}...")
         
-        # 1. Setup profile (mocking a local profile for the container)
-        api_url = platform_config.get("api_url", "http://localhost:8080")
-        await self.run_cmd(f"profile create task_profile --api {api_url}")
-        await self.run_cmd("profile use task_profile")
-        
-        # 2. Configure connection defaults
-        server_url = platform_config.get("server_url")
-        platform = platform_config.get("platform", "android")
-        udid = platform_config.get("udid")
-        
-        if not server_url or not udid:
-             # If incomplete, we assume 'agent-mobile snapshot' might work if already configured 
-             # or we'll fail later. For now, let's try to set if provided.
-             logger.warning("Mobile connection settings are incomplete.")
-        else:
-            await self.run_cmd(f"connection set --server-url {server_url} --platform {platform} --udid {udid}")
-        
-        # 3. Context selection
-        owner = platform_config.get("owner", "agent-1")
-        pool = platform_config.get("pool", "gads")
-        provider = platform_config.get("provider", "gads")
-        await self.run_cmd(f"use --owner {owner} --pool {pool} --provider {provider} --device {udid}")
+        # agent-mobile auto-discovers pool/provider/appium settings from the selected device.
+        device_id = platform_config.get("device_id") or platform_config.get("udid")
+        if not device_id:
+            raise RuntimeError("Mobile device ID/UDID is required before selecting an agent-mobile context.")
+        await self.run_cmd(f"use {device_id}")
+        await self.run_cmd("claim")
+        self._claimed = True
         
         # 4. Optional App Installation
         local_app = platform_config.get("local_app_path")
@@ -110,12 +104,91 @@ class MobileCLIDriver(BaseDriver):
         
         logger.info("Mobile CLI environment ready.")
 
+    async def start_recording(self) -> None:
+        """Start agent-mobile screen recording for this task."""
+        await self.run_cmd("record start")
+        logger.info(f"[MobileCLI:{self.task_id}] Screen recording started")
+
+    async def stop_recording(self) -> Optional[Path]:
+        """Stop recording and keep the downloaded mp4 in the mounted report dir."""
+        report_mount = f"/app/reports/{self.task_id}"
+        raw_container_path = f"{report_mount}/recording.mp4"
+        final_host_path = self.report_dir / "execution.mp4"
+
+        async with self._lock:
+            cmd = f"cd {shlex.quote(report_mount)} && agent-mobile record stop"
+            exit_code, res = DockerManager.run_command_ex(self.task_id, cmd)
+            logger.info(f"[MobileCLI:{self.task_id}] Command: record stop")
+            for line in res.splitlines():
+                if line.strip():
+                    logger.info(f"[MobileCLI:{self.task_id}] Output: {line.strip()}")
+
+            if exit_code not in (None, 0) or "Error:" in res or "✗" in res or "exception" in res.lower():
+                raise RuntimeError(f"Mobile recording stop failed: {res}")
+
+            DockerManager.run_command(
+                self.task_id,
+                f"test -f {shlex.quote(raw_container_path)} && mv -f {shlex.quote(raw_container_path)} {shlex.quote(str(report_mount + '/execution.mp4'))}"
+            )
+
+        if final_host_path.exists():
+            logger.info(f"[MobileCLI:{self.task_id}] Screen recording saved to {final_host_path}")
+            return final_host_path
+
+        logger.warning(f"[MobileCLI:{self.task_id}] Recording stop completed but execution.mp4 was not found")
+        return None
+
     async def navigate(self, app_package_or_url: str, extra: Optional[Dict[str, Any]] = None) -> None:
         # agent-mobile doesn't have a direct 'open app' yet, but snapshot usually triggers session
         # We can also use deep links if it's a URL
         await self.run_cmd("snapshot")
         self._log_action("navigate", {"target": app_package_or_url})
         await self._push_live_update(f"Session started for {app_package_or_url}", extra=extra)
+
+    async def activate_app(self, bundle_id: str) -> None:
+        await self.run_cmd(f"activate {shlex.quote(bundle_id)}")
+        self._log_action("activate_app", {"bundle_id": bundle_id})
+        await self._push_live_update(f"Activated {bundle_id}")
+
+    async def start_app(self, app_name_or_bundle_id: str, extra: Optional[Dict[str, Any]] = None) -> None:
+        """Start an app by bundle id when possible, otherwise tap its visible home-screen icon."""
+        target = (app_name_or_bundle_id or "").strip()
+        if not target:
+            raise RuntimeError("start_app requires an app name or bundle id")
+
+        if "." in target and " " not in target:
+            await self.activate_app(target)
+            return
+
+        snapshot = await self.get_snapshot()
+        ref = self._find_snapshot_ref_by_label(snapshot, target)
+        locator = ref or shlex.quote(target)
+        start_ts = time.time()
+        await self.run_cmd(f"tap {locator}")
+        self._log_action("start_app", {"app": target, "locator": locator}, start_ts=start_ts)
+        await self._push_live_update(f"Started {target}", extra=extra)
+
+    def _find_snapshot_ref_by_label(self, snapshot: str, label: str) -> Optional[str]:
+        label_norm = label.casefold()
+        for line in snapshot.splitlines():
+            if label_norm in line.casefold():
+                match = re.search(r"@e\d+", line)
+                if match:
+                    return match.group(0)
+        return None
+
+    async def terminate_app(self, bundle_id: str) -> None:
+        await self.run_cmd(f"terminate {shlex.quote(bundle_id)}")
+        self._log_action("terminate_app", {"bundle_id": bundle_id})
+
+    async def remove_app(self, bundle_id: str) -> None:
+        await self.run_cmd(f"remove {shlex.quote(bundle_id)}")
+        self._log_action("remove_app", {"bundle_id": bundle_id})
+
+    async def install_app(self, app_path: str) -> None:
+        await self.run_cmd(f"install {shlex.quote(app_path)}")
+        self._log_action("install_app", {"app_path": app_path})
+        await self._push_live_update(f"Installed {app_path}")
 
     async def click(self, locator: str, extra: Optional[Dict[str, Any]] = None) -> None:
         start_ts = time.time()
@@ -205,7 +278,15 @@ class MobileCLIDriver(BaseDriver):
             await asyncio.sleep(0.5)
         return False
 
-    def quit(self) -> None: DockerManager.stop_container(self.task_id)
+    def quit(self) -> None:
+        if self._claimed:
+            try:
+                DockerManager.run_command(self.task_id, "agent-mobile release")
+            except Exception as e:
+                logger.warning(f"[MobileCLI:{self.task_id}] Failed to release agent-mobile claim: {e}")
+            self._claimed = False
+        self._session_terminated = True
+        DockerManager.stop_container(self.task_id)
 
     # Stubs
     async def switch_to_frame(self, locator: Optional[str] = None) -> None: pass

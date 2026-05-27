@@ -23,7 +23,7 @@ from llama_index.llms.openai_like import OpenAILike
 from langchain_text_splitters import MarkdownHeaderTextSplitter
 from rank_bm25 import BM25Okapi
 
-from app.core.config import client as global_client
+from app.core.config import AI_CHAT_MODEL, client as global_client
 
 class BM25Retriever(BaseRetriever):
     """Custom BM25 Retriever to bypass C++ build dependencies."""
@@ -60,7 +60,7 @@ class RAGEngine:
         self, 
         knowledge_dir: str = "knowledge", 
         storage_dir: str = "./storage",
-        llm_model: str = "fortiai180-multimodal",
+        llm_model: str = AI_CHAT_MODEL,
         embed_model: str = "nomic-embed-text:latest",
         embed_base_url: str = "http://10.133.13.194:11434"
     ):
