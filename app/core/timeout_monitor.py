@@ -1,9 +1,10 @@
 import asyncio
+import json
 import logging
 from datetime import datetime
 from typing import List
 
-from app.core.database import SessionLocal, Task, MobileResourceLock
+from app.core.database import SessionLocal, Task, MobileResourceLock, TaskExecutionState
 from app.core.config import redis_client, MISSION_TIMEOUT_SECONDS, MISSION_CHECK_INTERVAL
 
 logger = logging.getLogger("TimeoutMonitor")
@@ -64,16 +65,56 @@ class TimeoutMonitor:
             db.close()
 
     async def _handle_timeout(self, db, task, timeout_val, elapsed):
-        """Mark task as failed with timeout reason"""
+        """Recover or fail a task after heartbeat timeout."""
         logger.warning(f"Task {task.id} timed out after {elapsed:.0f}s (limit: {timeout_val}s)")
 
-        task.status = "failed"
-        task.failure_reason = (
+        state = db.query(TaskExecutionState).filter(TaskExecutionState.task_id == task.id).first()
+        if not state:
+            state = TaskExecutionState(task_id=task.id)
+            db.add(state)
+
+        failure_reason = (
             f"Mission timeout: No activity for {elapsed:.0f}s (limit: {timeout_val}s). "
-            f"Last heartbeat: {task.heartbeat_at.isoformat() if task.heartbeat_at else 'N/A'}. "
-            f"Possible causes: container hang, network issue, or resource exhaustion."
+            f"Last heartbeat: {task.heartbeat_at.isoformat() if task.heartbeat_at else 'N/A'}."
         )
+
+        if task.status == "running" and (state.recovery_attempts or 0) < (state.max_recovery_attempts or 5):
+            state.failure_category = "mission_timeout"
+            state.last_error = failure_reason
+            state.recovery_attempts = (state.recovery_attempts or 0) + 1
+            state.recovery_started_at = datetime.utcnow()
+            task.status = "recovering"
+            task.failure_reason = failure_reason
+            task.heartbeat_at = datetime.utcnow()
+            db.commit()
+
+            try:
+                from app.engine.docker_executor import DockerManager
+                DockerManager.stop_container(task.id)
+                logger.info(f"Container stopped for recovering task {task.id}")
+            except Exception as e:
+                logger.error(f"Failed to stop container for task {task.id}: {e}")
+
+            try:
+                from app.engine.worker import execute_automation_task
+                execute_automation_task.delay(task.id, resume=True)
+            except Exception as e:
+                logger.error(f"Failed to requeue recovery for task {task.id}: {e}")
+
+            redis_client.publish(f"task:{task.id}:stream", json.dumps({
+                "status": "recovering",
+                "task_id": task.id,
+                "error": failure_reason,
+                "recovery_attempts": state.recovery_attempts,
+                "failure_category": "mission_timeout"
+            }))
+            return
+
+        task.status = "failed"
+        task.failure_reason = failure_reason
         task.finished_at = datetime.utcnow()
+        state.failure_category = "mission_timeout"
+        state.last_error = failure_reason
         
         # Release mobile lock if any
         db.query(MobileResourceLock).filter(MobileResourceLock.task_id == task.id).delete()

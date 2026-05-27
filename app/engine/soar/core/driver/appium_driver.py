@@ -93,6 +93,24 @@ class AppiumDriver(BaseDriver):
         self._log_action("navigate", {"target": app_package_or_url})
         await self._push_live_update(f"Opened {app_package_or_url}", extra=extra)
 
+    async def activate_app(self, bundle_id: str) -> None:
+        await asyncio.to_thread(self.driver.activate_app, bundle_id)
+        self._log_action("activate_app", {"bundle_id": bundle_id})
+        await self._push_live_update(f"Activated {bundle_id}")
+
+    async def terminate_app(self, bundle_id: str) -> None:
+        await asyncio.to_thread(self.driver.terminate_app, bundle_id)
+        self._log_action("terminate_app", {"bundle_id": bundle_id})
+
+    async def remove_app(self, bundle_id: str) -> None:
+        await asyncio.to_thread(self.driver.remove_app, bundle_id)
+        self._log_action("remove_app", {"bundle_id": bundle_id})
+
+    async def install_app(self, app_path: str) -> None:
+        await asyncio.to_thread(self.driver.install_app, app_path)
+        self._log_action("install_app", {"app_path": app_path})
+        await self._push_live_update(f"Installed {app_path}")
+
     async def click(self, locator: str, extra: Optional[Dict[str, Any]] = None) -> None:
         start_ts = time.time()
         el = await self.find(locator)
@@ -221,6 +239,8 @@ class AppiumDriver(BaseDriver):
         if self.driver:
             try: self.driver.quit()
             except: pass
+            self.driver = None
+        self._session_terminated = True
 
     # Stubs for web-only features
     async def switch_to_frame(self, locator: Optional[str] = None) -> None: pass

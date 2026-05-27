@@ -56,6 +56,9 @@ services:
       - REDIS_MODE=sentinel
       - REDIS_SENTINELS=sentinel1-v2:26379
       - REDIS_MASTER_NAME=mymaster
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-sk-deiISZGhETR2FVM5DLYJiQ}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.fwb-aiserver.fortinet-us.com/v1}
+      - AI_CHAT_MODEL=${AI_CHAT_MODEL:-fortiai180-multimodal}
     depends_on:
       mymaster-v2:
         condition: service_healthy
@@ -90,6 +93,9 @@ services:
       - REDIS_MODE=sentinel
       - REDIS_SENTINELS=sentinel1-v2:26379
       - REDIS_MASTER_NAME=mymaster
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-sk-deiISZGhETR2FVM5DLYJiQ}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.fwb-aiserver.fortinet-us.com/v1}
+      - AI_CHAT_MODEL=${AI_CHAT_MODEL:-fortiai180-multimodal}
     extra_hosts:
       - "git14.qa.fortinet-us.com=10.160.19.14"
     depends_on:

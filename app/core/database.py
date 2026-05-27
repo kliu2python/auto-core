@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, Boolean, ForeignKey, Table, Text, LargeBinary
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, Boolean, ForeignKey, Table, Text, LargeBinary, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from datetime import datetime
@@ -46,6 +46,7 @@ class Credential(Base):
     password = Column(String) 
     email_user = Column(String, nullable=True) # Optional for OTP
     email_pass = Column(String, nullable=True) # Optional for OTP
+    pop3_server = Column(String, nullable=True, default="pop.gmail.com")
     group_id = Column(Integer, ForeignKey("groups.id"))
     created_at = Column(DateTime, default=datetime.utcnow)
     
@@ -57,11 +58,13 @@ class Task(Base):
     mission = Column(Text)  # New field: Mission subject
     url = Column(String)
     goal = Column(Text)
-    status = Column(String, default="pending") # pending, planning, running, completed, failed
+    status = Column(String, default="pending") # pending, planning, ready, running, recovering, completed, achieved, failed
     plan = Column(Text, nullable=True) # JSON string of steps
     video_url = Column(String, nullable=True)
     report_url = Column(String, nullable=True)
     is_public = Column(Boolean, default=False)
+    share_token = Column(String, unique=True, index=True, nullable=True)
+    share_created_at = Column(DateTime, nullable=True)
     enable_uiux = Column(Boolean, default=True)
     platform = Column(String, default="web") # web, android_emulator, android_real, ios_real
     platform_config = Column(Text, nullable=True) # JSON string with device/app details
@@ -88,6 +91,27 @@ class Task(Base):
     credential = relationship("Credential")
     config_map = relationship("ConfigMap")
     case = relationship("ComposedTestCase")
+
+class TaskExecutionState(Base):
+    __tablename__ = "task_execution_states"
+    task_id = Column(String, ForeignKey("tasks.id"), primary_key=True)
+    current_step_index = Column(Integer, default=0)
+    current_action_index = Column(Integer, default=0)
+    completed_steps = Column(Text, default="[]")
+    history = Column(Text, default="[]")
+    last_snapshot_path = Column(String, nullable=True)
+    last_error = Column(Text, nullable=True)
+    failure_category = Column(String, nullable=True)
+    recovery_attempts = Column(Integer, default=0)
+    max_recovery_attempts = Column(Integer, default=5)
+    heartbeat_at = Column(DateTime, nullable=True)
+    last_checkpoint_at = Column(DateTime, nullable=True)
+    recovery_started_at = Column(DateTime, nullable=True)
+    recovery_finished_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    task = relationship("Task")
 
 class Issue(Base):
     __tablename__ = "issues"
@@ -156,6 +180,7 @@ class TestCaseRun(Base):
     creator_id = Column(Integer, ForeignKey("users.id"))
     group_id = Column(Integer, ForeignKey("groups.id"))
     credential_id = Column(Integer, ForeignKey("credentials.id"), nullable=True)
+    platform_config = Column(Text, nullable=True)
     
     creator = relationship("User")
     group = relationship("Group")
@@ -251,6 +276,7 @@ class AuditLog(Base):
 
 def init_db():
     Base.metadata.create_all(bind=engine)
+    _run_schema_bootstrap()
     db = SessionLocal()
     global_group = db.query(Group).filter(Group.name == "Global").first()
     if not global_group:
@@ -266,6 +292,36 @@ def init_db():
         db.commit()
     
     db.close()
+
+def _run_schema_bootstrap():
+    """Apply guarded SQLite schema updates that create_all() cannot perform."""
+    inspector = inspect(engine)
+    if "tasks" not in inspector.get_table_names():
+        return
+
+    task_existing = {col["name"] for col in inspector.get_columns("tasks")}
+    task_guarded_columns = {
+        "heartbeat_at": "DATETIME",
+        "timeout_seconds": "INTEGER DEFAULT 1800",
+        "external_id": "VARCHAR",
+        "language": "VARCHAR DEFAULT 'English'",
+        "share_token": "VARCHAR",
+        "share_created_at": "DATETIME",
+    }
+    with engine.begin() as conn:
+        for column_name, ddl in task_guarded_columns.items():
+            if column_name not in task_existing:
+                conn.execute(text(f"ALTER TABLE tasks ADD COLUMN {column_name} {ddl}"))
+
+        if "credentials" in inspector.get_table_names():
+            credential_existing = {col["name"] for col in inspector.get_columns("credentials")}
+            if "pop3_server" not in credential_existing:
+                conn.execute(text("ALTER TABLE credentials ADD COLUMN pop3_server VARCHAR DEFAULT 'pop.gmail.com'"))
+
+        if "test_case_runs" in inspector.get_table_names():
+            run_existing = {col["name"] for col in inspector.get_columns("test_case_runs")}
+            if "platform_config" not in run_existing:
+                conn.execute(text("ALTER TABLE test_case_runs ADD COLUMN platform_config TEXT"))
 
 def get_db():
     db = SessionLocal()

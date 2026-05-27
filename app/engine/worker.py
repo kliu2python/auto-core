@@ -9,23 +9,33 @@ from pathlib import Path
 from typing import Optional
 
 from app.core.celery_app import celery_app
-from app.core.database import SessionLocal, Task, ComposedTestCase, ScriptRun, TestCaseRun
+from app.core.database import SessionLocal, Task, ComposedTestCase, ScriptRun, TestCaseRun, TaskExecutionState
 from app.core.config import (
     redis_client, REPORTS_DIR, SCRIPTS_DIR
 )
 from app.engine.agent import StreamingSupervisor, Planner
 from app.engine.docker_executor import DockerManager
 from app.core.logging_config import task_id_var
+from app.engine.reliability import (
+    classify_failure,
+    execution_state_to_summary,
+    get_or_create_execution_state,
+    status_for_failure_category,
+)
 
 logger = logging.getLogger("Worker")
 logger.setLevel(logging.INFO)
 
 def _execution_video_url(task_id: str) -> Optional[str]:
     """Return the report video URL for web or mobile recordings if present."""
-    for filename in ("execution.webm", "execution.mp4"):
-        video_file = REPORTS_DIR / task_id / filename
-        if video_file.exists():
-            return f"/reports/{task_id}/{filename}"
+    candidates = [
+        REPORTS_DIR / task_id / filename
+        for filename in ("execution.mp4", "recording.mp4", "execution.webm")
+    ]
+    existing = [path for path in candidates if path.exists()]
+    if existing:
+        newest = max(existing, key=lambda path: path.stat().st_mtime)
+        return f"/reports/{task_id}/{newest.name}"
     return None
 
 def _normalize_precise_script_for_async_playwright(source: str) -> str:
@@ -126,7 +136,13 @@ def generate_planning_task(url, goal, task_id, generation_mode="fuzzy", config_m
             platform = task.platform if task else "web"
             platform_config = task.platform_config if task else None
             if task and task.credential:
-                credentials = {"u": task.credential.username, "p": task.credential.password}
+                credentials = {
+                    "u": task.credential.username,
+                    "p": task.credential.password,
+                    "eu": task.credential.email_user,
+                    "ep": task.credential.email_pass,
+                    "pop3": task.credential.pop3_server or "pop.gmail.com",
+                }
             
             from app.core.database import TestCaseHistory
             recent_logs = db.query(TestCaseHistory).filter(TestCaseHistory.case_id == task_id).order_by(TestCaseHistory.created_at.desc()).limit(3).all()
@@ -154,75 +170,8 @@ def generate_planning_task(url, goal, task_id, generation_mode="fuzzy", config_m
                 task.failure_reason = f"Planning failed: {str(e)}"
                 db.commit()
             db.close()
-            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e)}))
+            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e), "video_url": video_url}))
     try: asyncio.run(run_planning())
-    finally: task_id_var.reset(token)
-
-@celery_app.task(name="execute_automation_task")
-def execute_automation_task(task_id):
-    """Executes an AI Mission (Task)."""
-    token = task_id_var.set(task_id)
-    async def run_mission():
-        async def on_step(sd):
-            redis_client.set(f"task:{task_id}:latest", json.dumps(sd), ex=3600)
-            redis_client.publish(f"task:{task_id}:stream", json.dumps(sd))
-
-        try:
-            db = SessionLocal()
-            t = db.query(Task).filter(Task.id == task_id).first()
-            if not t: return
-            
-            t.status = "running"
-            t.started_at = datetime.utcnow()
-            db.commit()
-            
-            # Start execution container
-            DockerManager.start_container(task_id)
-            
-            supervisor = StreamingSupervisor(task_id=task_id, on_step=on_step)
-            
-            # Standard mission flow
-            platform = t.platform or "web"
-            credentials = None
-            if t.credential:
-                credentials = {"u": t.credential.username, "p": t.credential.password}
-            
-            # Run the mission
-            await supervisor.run_execution(
-                url=t.url,
-                goal=t.goal,
-                plan=json.loads(t.plan) if t.plan else None,
-                platform=platform,
-                platform_config=t.platform_config,
-                enable_uiux=t.enable_uiux
-            )
-            
-            t.status = "completed"
-            t.finished_at = datetime.utcnow()
-            video_url = _execution_video_url(task_id)
-            if video_url:
-                t.video_url = video_url
-            db.commit()
-            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "completed", "task_id": task_id, "video_url": video_url}))
-            
-        except Exception as e:
-            logger.error(f"Mission failed: {str(e)}")
-            db = SessionLocal()
-            t = db.query(Task).filter(Task.id == task_id).first()
-            if t:
-                t.status = "failed"
-                t.failure_reason = str(e)
-                t.finished_at = datetime.utcnow()
-                video_url = _execution_video_url(task_id)
-                if video_url:
-                    t.video_url = video_url
-                db.commit()
-            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e)}))
-        finally:
-            DockerManager.stop_container(task_id)
-            db.close()
-
-    try: asyncio.run(run_mission())
     finally: task_id_var.reset(token)
 
 @celery_app.task(name="execute_test_case_task")
@@ -266,6 +215,18 @@ def execute_test_case_task(run_id: str):
     try:
         staged_script = _stage_test_script_for_run(script_path, run_id)
         staged_script_name = staged_script.name
+        staged_config = staged_script.parent / f"{case_id}.json"
+        if staged_config.exists():
+            try:
+                config_data = json.loads(staged_config.read_text(encoding="utf-8"))
+            except Exception:
+                config_data = {}
+            if run.platform_config:
+                try:
+                    config_data["platform_config"] = json.loads(run.platform_config)
+                except Exception:
+                    config_data["platform_config"] = {}
+            staged_config.write_text(json.dumps(config_data, indent=2), encoding="utf-8")
 
         # Start execution container
         DockerManager.start_container(run_id)
@@ -273,8 +234,24 @@ def execute_test_case_task(run_id: str):
         # Prepare environment
         env = {"TASK_ID": run_id, "TARGET_URL": url}
         if run.credential:
-            env["USERNAME"] = run.credential.username
-            env["PASSWORD"] = run.credential.password
+            if run.credential.username:
+                env["USERNAME"] = run.credential.username
+            if run.credential.password:
+                env["PASSWORD"] = run.credential.password
+            if run.credential.email_user:
+                env["EMAIL_USER"] = run.credential.email_user
+            if run.credential.email_pass:
+                env["EMAIL_PASS"] = run.credential.email_pass
+            if run.credential.pop3_server:
+                env["POP3_SERVER"] = run.credential.pop3_server
+        if run.platform_config:
+            try:
+                platform_config = json.loads(run.platform_config)
+                env["MOBILE_UDID"] = platform_config.get("udid") or platform_config.get("device_id") or ""
+                env["MOBILE_APPIUM_URL"] = platform_config.get("appium_url") or platform_config.get("server_url") or ""
+                env["MOBILE_PLATFORM"] = platform_config.get("platform") or ""
+            except Exception:
+                pass
         
         # Execute the staged script from the mounted report directory so any
         # generated Allure output and normalized source stay with this run.
@@ -428,7 +405,7 @@ def execute_direct_script_task(script_id, run_id):
         DockerManager.stop_container(exec_id)
 
 @celery_app.task(name="execute_automation_task")
-def execute_automation_task(task_id):
+def execute_automation_task(task_id, resume: bool = False):
     token = task_id_var.set(task_id)
     
     db = SessionLocal()
@@ -459,6 +436,8 @@ def execute_automation_task(task_id):
             task = db.query(Task).filter(Task.id == task_id).first()
             if task:
                 task.heartbeat_at = datetime.utcnow()
+                state = get_or_create_execution_state(db, task_id)
+                state.heartbeat_at = task.heartbeat_at
                 db.commit()
             db.close()
 
@@ -468,6 +447,7 @@ def execute_automation_task(task_id):
         # Fetch credentials and settings from database
         email_creds = None
         enable_uiux = True
+        language = "English"
         db = SessionLocal()
         try:
             task = db.query(Task).filter(Task.id == task_id).first()
@@ -475,13 +455,20 @@ def execute_automation_task(task_id):
                 enable_uiux = task.enable_uiux
                 platform = task.platform
                 platform_config = task.platform_config
+                language = task.language or "English"
+                task.status = "running"
+                task.started_at = task.started_at or datetime.utcnow()
+                task.heartbeat_at = datetime.utcnow()
+                get_or_create_execution_state(db, task_id).heartbeat_at = task.heartbeat_at
+                db.commit()
                 if task.credential:
                     # Prepare credentials for supervisor
                     email_creds = {
                         "u": task.credential.username,
                         "p": task.credential.password,
                         "eu": task.credential.email_user,
-                        "ep": task.credential.email_pass
+                        "ep": task.credential.email_pass,
+                        "pop3": task.credential.pop3_server or "pop.gmail.com"
                     }
                     logger.info(f"Loaded credentials from vault: {task.credential.name}")
         except Exception as e:
@@ -491,7 +478,7 @@ def execute_automation_task(task_id):
 
         try:
             logger.info(f"Entering orchestration loop ({platform}). UIUX Verification: {enable_uiux}")
-            await supervisor.run_execution(
+            final_verified = await supervisor.run_execution(
                 url=url, 
                 goal=goal, 
                 plan=plan_data, 
@@ -499,38 +486,61 @@ def execute_automation_task(task_id):
                 platform_config=platform_config,
                 group_id=group_id, 
                 email_creds=email_creds, 
-                enable_uiux=enable_uiux
+                enable_uiux=enable_uiux,
+                language=language,
+                resume=resume,
             )
             
             db = SessionLocal()
             t = db.query(Task).filter(Task.id == task_id).first()
             video_url = _execution_video_url(task_id)
             if t: 
-                t.status = "completed"
+                t.status = "achieved" if final_verified else "completed"
                 t.finished_at = datetime.utcnow()
                 if video_url:
                     t.video_url = video_url
                 db.commit()
             db.close()
             
-            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "completed", "task_id": task_id, "video_url": video_url}))
+            terminal_status = "achieved" if final_verified else "completed"
+            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": terminal_status, "task_id": task_id, "video_url": video_url}))
             logger.info("Execution sequence complete.")
         except Exception as e:
             import traceback
             error_details = traceback.format_exc()
+            category = classify_failure(e)
+            terminal_status = status_for_failure_category(category)
             logger.error(f"Execution failed: {str(e)}\n{error_details}")
             db_err = SessionLocal()
             t = db_err.query(Task).filter(Task.id == task_id).first()
             if t:
-                t.status = "failed"
-                t.failure_reason = f"{str(e)}\n{error_details}"
+                state = db_err.query(TaskExecutionState).filter(TaskExecutionState.task_id == task_id).first()
+                category = state.failure_category if state and state.failure_category else classify_failure(e)
+                terminal_status = status_for_failure_category(category)
+                t.status = terminal_status
+                t.failure_reason = json.dumps({
+                    "category": category,
+                    "status": terminal_status,
+                    "message": str(e),
+                    "details": error_details,
+                    "execution_state": execution_state_to_summary(state),
+                })
                 t.finished_at = datetime.utcnow()
                 video_url = _execution_video_url(task_id)
                 if video_url:
                     t.video_url = video_url
                 db_err.commit()
             db_err.close()
-            redis_client.publish(f"task:{task_id}:stream", json.dumps({"status": "failed", "task_id": task_id, "error": str(e)}))
+            redis_client.publish(
+                f"task:{task_id}:stream",
+                json.dumps({
+                    "status": terminal_status,
+                    "task_id": task_id,
+                    "error": str(e),
+                    "failure_category": category,
+                    "video_url": _execution_video_url(task_id),
+                }),
+            )
         finally:
             DockerManager.stop_container(task_id)
 

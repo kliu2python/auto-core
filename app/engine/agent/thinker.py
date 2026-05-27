@@ -2,7 +2,7 @@ import json
 import base64
 import logging
 from app.models.schemas import ActionDecision
-from app.core.config import client, load_prompt
+from app.core.config import AI_CHAT_MODEL, client, load_prompt
 
 # Configure Thinker Logger
 logger = logging.getLogger("Thinker")
@@ -22,8 +22,12 @@ class Thinker:
         # Format credentials for the prompt if available
         creds_context = "None"
         if credentials:
-            # We only pass the main username and password, masking the password slightly for safety in logs but not for the AI
-            creds_context = f"Username: {credentials.get('u')}, Password: {credentials.get('p')}"
+            parts = []
+            if credentials.get("u"):
+                parts.append(f"Username: {credentials.get('u')}, Password: {credentials.get('p')}")
+            if credentials.get("eu"):
+                parts.append(f"OTP Email: {credentials.get('eu')}, OTP Email Password: {credentials.get('ep')}, POP3 Server: {credentials.get('pop3') or 'pop.gmail.com'}")
+            creds_context = "; ".join(parts) if parts else "None"
 
         # Format history as a readable list of attempts
         history_context = ""
@@ -42,9 +46,9 @@ class Thinker:
             .replace("{credentials}", creds_context)
         
         try:
-            logger.info("[Thinker] Dispatching request to Multimodal AI (fortiai180)...")
+            logger.info(f"[Thinker] Dispatching request to AI model '{AI_CHAT_MODEL}'...")
             res = client.beta.chat.completions.parse(
-                model="fortiai180-multimodal",
+                model=AI_CHAT_MODEL,
                 messages=[{"role": "user", "content": [
                     {"type":"text", "text": prompt}, 
                     {"type":"image_url", "image_url":{"url":f"data:image/png;base64,{b64}"}}
@@ -55,7 +59,15 @@ class Thinker:
             
             decision = res.choices[0].message.parsed
             logger.info(f"[Thinker] AI reasoned response: '{decision.thought}'")
-            logger.info(f"[Thinker] Final Decision: ACTION={decision.action}, ELEMENT={decision.element_name}, COORDINATES=({decision.point_x}, {decision.point_y})")
+            logger.info(
+                "[Thinker] Final Decision: ACTION=%s, ELEMENT=%s, REF=%s, TEXT=%s, COORDINATES=(%s, %s)",
+                decision.action,
+                decision.element_name,
+                decision.element_ref,
+                decision.text,
+                decision.point_x,
+                decision.point_y,
+            )
             return decision
             
         except Exception as e:

@@ -1,7 +1,7 @@
 import json
 import logging
 from typing import List, Dict, Any
-from app.core.config import client, load_prompt
+from app.core.config import AI_CHAT_MODEL, client, load_prompt
 from app.engine.soar.registry import registry
 from app.models.schemas import ComposedTestCaseSchema
 
@@ -23,7 +23,7 @@ class Composer:
         try:
             logger.info(f"Composing test case for prompt: {prompt}")
             response = client.beta.chat.completions.parse(
-                model="fortiai180-multimodal",
+                model=AI_CHAT_MODEL,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": f"Available Blocks:\n{blocks_context}\n\nUser Request: {prompt}"}

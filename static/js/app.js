@@ -14,6 +14,9 @@ let State = {
     user: localStorage.getItem('username') || null,
     role: localStorage.getItem('role'),
     token: localStorage.getItem('token'),
+    shareMode: false,
+    shareToken: null,
+    sharePoller: null,
     tasks: [], searchQuery: '', statusFilter: 'all', currentPage: 1, pageSize: 8,
     adminUsersPage: 1, adminGroupsPage: 1, adminToolsPage: 1, adminMobileAppsPage: 1,
     adminLogsPage: 1, adminLogsPageSize: 100,
@@ -40,6 +43,15 @@ let State = {
 };
 
 const UI = {
+    escapeHTML(value) {
+        return String(value ?? '').replace(/[&<>"']/g, ch => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[ch]));
+    },
     toast(message, type = 'info', key = null) {
         if (key && localStorage.getItem(`toast_hidden_${key}`)) return;
         const container = document.getElementById('toast-container');
@@ -216,13 +228,73 @@ const UI = {
             ? '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/><line x1="2" y1="2" x2="22" y2="22"/></svg>'
             : '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
     },
-    copyToClipboard(text) {
-        navigator.clipboard.writeText(text).then(() => {
-            this.toast('Copied to clipboard!', 'success');
-        }).catch(err => {
+    async copyToClipboard(text, opts = {}) {
+        const value = String(text ?? '');
+        try {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(value);
+                if (!opts.silent) this.toast('Copied to clipboard!', 'success');
+                return true;
+            }
+
+            const textarea = document.createElement('textarea');
+            textarea.value = value;
+            textarea.setAttribute('readonly', '');
+            textarea.style.position = 'fixed';
+            textarea.style.left = '-9999px';
+            textarea.style.top = '0';
+            document.body.appendChild(textarea);
+            textarea.focus();
+            textarea.select();
+            const ok = document.execCommand && document.execCommand('copy');
+            textarea.remove();
+            if (ok) {
+                if (!opts.silent) this.toast('Copied to clipboard!', 'success');
+                return true;
+            }
+            throw new Error('Clipboard API is unavailable in this browser context');
+        } catch (err) {
             console.error('Copy failed:', err);
-            this.toast('Failed to copy', 'error');
-        });
+            if (!opts.silent) this.toast('Copy unavailable. Select the text manually.', 'warning');
+            return false;
+        }
+    },
+    showShareLink(url) {
+        const overlay = document.createElement('div');
+        overlay.className = 'overlay';
+        overlay.id = 'active-modal-overlay';
+        overlay.innerHTML = `
+            <div class="card" style="width:min(560px, calc(100vw - 32px)); position:relative">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px">
+                    <h3 style="margin:0">Public Mission Link</h3>
+                    <button class="btn btn-outline btn-icon-only" id="share-link-close" title="Close"><i data-lucide="x"></i></button>
+                </div>
+                <div style="display:flex; gap:8px; align-items:stretch">
+                    <input id="share-link-field" readonly value="${this.escapeHTML(url)}" style="flex:1; min-width:0; font-family:monospace">
+                    <button class="btn btn-blue" id="share-link-copy"><i data-lucide="copy"></i> Copy</button>
+                </div>
+                <div style="font-size:12px; color:var(--text-muted); margin-top:10px">
+                    If quick copy is blocked by the browser, select the link field and copy it manually.
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const input = overlay.querySelector('#share-link-field');
+        const copyBtn = overlay.querySelector('#share-link-copy');
+        overlay.querySelector('#share-link-close').onclick = () => overlay.remove();
+        overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+        input.onclick = () => input.select();
+        input.focus();
+        input.select();
+        copyBtn.onclick = async () => {
+            const copied = await UI.copyToClipboard(url, { silent: true });
+            if (copied) UI.toast('Public mission link copied', 'success');
+            else {
+                input.focus();
+                input.select();
+                UI.toast('Copy unavailable. Link selected for manual copy.', 'warning');
+            }
+        };
+        lucide.createIcons({ props: { query: '.overlay' } });
     },
     showImageDirect(url) {        const overlay = document.createElement('div');
         overlay.className = 'overlay';
@@ -288,11 +360,14 @@ const UI = {
                 setTimeout(() => Onboarding.startTabTour('tab-mission-config'), 500);
             }
         }
+        if (typeof MissionLogic !== 'undefined') {
+            MissionLogic.updateTargetEnvironmentDisplay();
+        }
     },
     renderDashboardBase() {
         const h = document.getElementById('mission-header'), b = document.getElementById('mission-body'), f = document.getElementById('mission-footer');
         if (!h || !b || !f || h.innerHTML !== "") return;
-        h.innerHTML = `<div class="table-header-row"><div class="header-title-box"><i data-lucide="list"></i><h2>Mission Control</h2></div><div class="search-wrapper"><input type="text" id="taskSearch" placeholder="Search mission..." value="${State.searchQuery}"></div><div class="filter-controls"><select id="statusFilter"><option value="all">All</option><option value="planning">Planning</option><option value="ready">Ready</option><option value="running">Running</option><option value="completed">Completed</option><option value="achieved">Achieved</option><option value="failed">Failed</option></select></div><button class="btn btn-blue btn-header" onclick="State.stage=1; State.taskId=''; MissionView.render()"><i data-lucide="plus"></i> New</button></div>`;
+        h.innerHTML = `<div class="table-header-row"><div class="header-title-box"><i data-lucide="list"></i><h2>Mission Control</h2></div><div class="search-wrapper"><input type="text" id="taskSearch" placeholder="Search mission..." value="${State.searchQuery}"></div><div class="filter-controls"><select id="statusFilter"><option value="all">All</option><option value="planning">Planning</option><option value="ready">Ready</option><option value="running">Running</option><option value="recovering">Recovering</option><option value="completed">Completed</option><option value="achieved">Succeed</option><option value="failed">Failed</option></select></div><button class="btn btn-blue btn-header" onclick="State.stage=1; State.taskId=''; MissionView.render()"><i data-lucide="plus"></i> New</button></div>`;
         b.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>Mission</th><th style="width:100px">Group</th><th style="width:100px">Creator</th><th style="width:100px">Started</th><th style="width:100px">Finished</th><th style="width:120px">Status</th><th style="width:180px">Actions</th></tr></thead><tbody id="task-table-body"><tr><td colspan="7" style="text-align:center; padding:40px; color:var(--text-muted)">Loading missions...</td></tr></tbody></table></div>`;
         f.innerHTML = `<div class="pagination" id="task-pagination"></div>`;
         document.getElementById('taskSearch').oninput = (e) => { State.searchQuery = e.target.value; State.currentPage = 1; this.renderTable(); };
@@ -357,12 +432,13 @@ const UI = {
         const getStatusColor = (status) => {
             const colors = {
                 'completed': '#059669',    // green
-                'achieved': '#7c3aed',     // purple
+                'achieved': '#059669',     // green
                 'ready': '#0891b1',        // teal
                 'failed': '#dc2626',       // red
                 'pending': '#475569',      // gray
                 'planning': '#2563eb',     // blue
-                'running': '#0284c7'       // light blue
+                'running': '#0284c7',      // light blue
+                'recovering': '#d97706'    // amber
             };
             return colors[status] || '#475569';
         };
@@ -374,9 +450,9 @@ const UI = {
             <td style="font-size:13px">${fmtPST(t.started_at)}</td>
             <td style="font-size:13px">${fmtPST(t.finished_at)}</td>
             <td>
-                <span class="badge" style="background:${getStatusColor(t.status)}20; color:${getStatusColor(t.status)}; font-weight:600; font-size:13px; text-transform:capitalize">${t.status}</span>
+                <span class="badge" style="background:${getStatusColor(t.status)}20; color:${getStatusColor(t.status)}; font-weight:600; font-size:13px; text-transform:capitalize">${t.status === 'achieved' ? 'Succeed' : (t.status === 'failed' ? 'Failed' : t.status)}</span>
             </td>
-            <td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Open" onclick="MissionLogic.openTask('${t.id}')"><i data-lucide="external-link"></i></button>${(t.is_mine || State.role === 'admin') ? `<button class="btn btn-outline btn-icon-only" style="${t.is_public ? 'color:var(--primary); border-color:var(--primary); background:rgba(0,112,243,0.1)' : ''}" title="${t.is_public ? 'Unshare' : 'Share with Group'}" onclick="MissionLogic.shareTask('${t.id}', ${!t.is_public})"><i data-lucide="${t.is_public ? 'users-2' : 'share-2'}"></i></button>` : ''}${['ready','failed','planning'].includes(t.status) ? `<button class="btn btn-outline btn-icon-only" title="Regenerate" onclick="MissionLogic.replanTask('${t.id}')"><i data-lucide="rotate-cw"></i></button>` : ''}<button class="btn btn-red-outline btn-icon-only" title="Delete" onclick="MissionLogic.deleteTask('${t.id}')"><i data-lucide="trash-2"></i></button></div></td>
+            <td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Open" onclick="MissionLogic.openTask('${t.id}')"><i data-lucide="external-link"></i></button>${(t.is_mine || State.role === 'admin') ? `<button class="btn btn-outline btn-icon-only" style="${t.is_public ? 'color:var(--primary); border-color:var(--primary); background:rgba(0,112,243,0.1)' : ''}" title="${t.is_public ? 'Unshare' : 'Share with Group'}" onclick="MissionLogic.shareTask('${t.id}', ${!t.is_public})"><i data-lucide="${t.is_public ? 'users-2' : 'share-2'}"></i></button><button class="btn btn-outline btn-icon-only" title="Copy Public Link" onclick="MissionLogic.createShareLink('${t.id}')"><i data-lucide="link"></i></button>` : ''}${['ready','failed','planning'].includes(t.status) ? `<button class="btn btn-outline btn-icon-only" title="Regenerate" onclick="MissionLogic.replanTask('${t.id}')"><i data-lucide="rotate-cw"></i></button>` : ''}<button class="btn btn-red-outline btn-icon-only" title="Delete" onclick="MissionLogic.deleteTask('${t.id}')"><i data-lucide="trash-2"></i></button></div></td>
         </tr>`).join('');
         
         UI.renderPagination('task-pagination', State.currentPage, totalPages, (p) => {
@@ -400,7 +476,10 @@ const UI = {
                         const sel = document.getElementById('credSelect');
                         if(!sel) return;
                         const filtered = creds.filter(c => c.group_id == gid);
-                        sel.innerHTML = '<option value="">-- Manual Input --</option>' + filtered.map(c => `<option value="${c.id}" data-u="${c.username}" data-p="${c.password}" data-eu="${c.email_user}" data-ep="${c.email_pass}">${c.name} (${c.username})</option>`).join('');
+                        sel.innerHTML = '<option value="">-- Manual Input --</option>' + filtered.map(c => {
+                            const label = c.username || c.email_user || 'OTP only';
+                            return `<option value="${c.id}" data-u="${c.username || ''}" data-p="${c.password || ''}" data-eu="${c.email_user || ''}" data-ep="${c.email_pass || ''}" data-pop3="${c.pop3_server || 'pop.gmail.com'}">${c.name} (${label})</option>`;
+                        }).join('');
                         
                         if (autoSelectName) {
                             const target = Array.from(sel.options).find(o => o.text.includes(autoSelectName));
@@ -454,6 +533,7 @@ const UI = {
                 const analyzeFailure = (reason) => {
                     if (!reason) return { summary: 'Unknown error', errorType: 'error' };
                     const lower = reason.toLowerCase();
+                    if (lower.includes('terminal_business_error')) return { summary: 'Automation could not finish', errorType: 'blocked' };
                     if (lower.includes('404') && lower.includes('docker')) return { summary: 'Docker image not found', errorType: 'docker' };
                     if (lower.includes('404')) return { summary: 'Resource not found', errorType: 'not-found' };
                     if (lower.includes('timeout')) return { summary: 'Connection timeout', errorType: 'timeout' };
@@ -471,7 +551,7 @@ const UI = {
                         <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 16px; cursor:pointer; user-select-none" onclick="toggleFailureDetails()">
                             <div style="display:flex; align-items:center; gap:8px; color:var(--danger); font-weight:600">
                                 <i data-lucide="circle-alert" style="width:18px; height:18px"></i>
-                                <span>Mission Failed: ${analyzeFailure(State.failureReason).summary}</span>
+                                <span>Failed: ${analyzeFailure(State.failureReason).summary}</span>
                             </div>
                             <span id="failure-toggle" style="font-size:12px; color:var(--danger); font-weight:500">Show more</span>
                         </div>
@@ -517,7 +597,11 @@ const UI = {
                     </div>`}
                     <div class="form-group-row">
                         <label>Target URL / Deep Link</label>
-                        <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" ${isReview ? 'disabled' : ''} oninput="MissionLogic.trackConfigChanges()">
+                        <div id="target-env-wrapper" style="width:100%">
+                            <input type="text" id="urlInput" value="${isReview ? State.taskUrl : 'http://10.160.13.190'}" ${isReview ? 'disabled' : ''} oninput="MissionLogic.trackConfigChanges()">
+                            <button type="button" id="mobile-config-summary" onclick="MissionLogic.editMobileConfig()" style="display:none; width:100%; text-align:left; border:1px solid var(--border); background:var(--bg-main); border-radius:var(--radius-sm); padding:12px; cursor:pointer; color:var(--text-main)">
+                            </button>
+                        </div>
                     </div>
                     <div class="form-group">
                         <label>Mission (max 60 chars)</label>
@@ -725,7 +809,7 @@ const UI = {
                 }
 
                 if (!State.reviewSubTab) State.reviewSubTab = 'timeline';
-                const videoUrl = State.taskVideoUrl || `/reports/${State.taskId}/execution.webm`;
+                const videoUrl = State.taskVideoUrl || '';
                 const videoType = videoUrl.endsWith('.mp4') ? 'video/mp4' : 'video/webm';
 
                 reg.innerHTML = `
@@ -745,10 +829,10 @@ const UI = {
                             </div>
                         </div>
                         <div class="execution-viewer">
-                            <video id="execution-video" controls class="viewer-img" style="background:#000">
+                            ${videoUrl ? `<video id="execution-video" controls class="viewer-img" style="background:#000">
                                 <source src="${videoUrl}" type="${videoType}">
                                 Your browser does not support the video tag.
-                            </video>
+                            </video>` : `<div class="viewer-img" style="background:#0f172a; color:white; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px">Recording is not available for this mission.</div>`}
                             <div style="position:absolute; top:20px; right:20px">
                                 <button class="btn btn-blue btn-sm" onclick="MissionLogic.saveAsCase()"><i data-lucide="archive"></i> Save as Case</button>
                             </div>
@@ -850,6 +934,7 @@ const MissionLogic = {
                 urlInput.placeholder = "http://10.160.13.190";
                 urlInput.value = "http://10.160.13.190";
             }
+            this.updateTargetEnvironmentDisplay();
             return;
         }
         
@@ -859,6 +944,7 @@ const MissionLogic = {
             urlInput.value = "";
             urlInput.placeholder = "Mobile config: [Device] - [App Package]";
         }
+        this.updateTargetEnvironmentDisplay();
         
         UI.toast('Fetching available mobile devices...', 'info', 'fetch_devices');
         await this.loadMobileDevices();
@@ -877,6 +963,7 @@ const MissionLogic = {
         const res = await Auth.fetch('/mobile/apps');
         const data = await res.json();
         const apps = data.items || [];
+        const existing = State.pendingMobileConfig || {};
         const modalContent = `
             <div id="mobile-config-modal" style="width:450px">
                 <h3 style="margin-top:0; border-bottom:1px solid var(--border); padding-bottom:12px">Mobile Mission Setup</h3>
@@ -885,11 +972,11 @@ const MissionLogic = {
                     <label style="font-weight:700; color:var(--text-secondary); margin-bottom:10px; display:block">Resource Type</label>
                     <div class="platform-toggle">
                         <label class="toggle-option">
-                            <input type="radio" name="mobileProvider" value="emulator_cloud" checked onchange="MissionLogic.updateDeviceList()">
+                            <input type="radio" name="mobileProvider" value="emulator_cloud" ${existing.provider !== 'gads' ? 'checked' : ''} onchange="MissionLogic.updateDeviceList()">
                             <span>Cloud Emulator</span>
                         </label>
                         <label class="toggle-option">
-                            <input type="radio" name="mobileProvider" value="gads" onchange="MissionLogic.updateDeviceList()">
+                            <input type="radio" name="mobileProvider" value="gads" ${existing.provider === 'gads' ? 'checked' : ''} onchange="MissionLogic.updateDeviceList()">
                             <span>Real Device (GADS)</span>
                         </label>
                     </div>
@@ -925,6 +1012,7 @@ const MissionLogic = {
         UI.modal(modalContent);
         State.predefinedApps = apps;
         this.updateDeviceList();
+        this.applyExistingMobileConfigToModal(existing);
     },
 
     updateDeviceList() {
@@ -942,6 +1030,23 @@ const MissionLogic = {
         }
         select.innerHTML = html;
         this.updateAppList();
+    },
+
+    applyExistingMobileConfigToModal(existing) {
+        if (!existing || !existing.device_id) return;
+        const devSelect = document.getElementById('mobile-device-select');
+        if (devSelect) {
+            devSelect.value = existing.device_id;
+            this.updateAppList();
+        }
+        const appSelect = document.getElementById('mobile-app-select');
+        const appInput = document.getElementById('mobile-app-package');
+        if (appSelect && existing.app) {
+            const hasOption = Array.from(appSelect.options).some(o => o.value === existing.app);
+            appSelect.value = hasOption ? existing.app : 'custom';
+            this.onAppSelectChange();
+            if (!hasOption && appInput) appInput.value = existing.app;
+        }
     },
 
     updateAppList() {
@@ -990,6 +1095,7 @@ const MissionLogic = {
                 }
             }
         }
+        this.updateTargetEnvironmentDisplay();
     },
 
     submitMobileConfig() {
@@ -1011,11 +1117,17 @@ const MissionLogic = {
         }
 
         const device = State.availableDevices.find(d => d.id === deviceId);
+        const app = (State.predefinedApps || []).find(a => a.package_id === appPackage);
         State.pendingMobileConfig = {
             device_id: deviceId,
+            udid: device.udid || deviceId,
+            appium_url: device.appium_url || (provider === 'gads' ? 'https://devicehub.qa.fortinet-us.com/grid' : ''),
+            server_url: device.appium_url || (provider === 'gads' ? 'https://devicehub.qa.fortinet-us.com/grid' : ''),
             app: appPackage,
             provider: provider,
             platform: device.platform,
+            device_label: `${device.name} (${device.version})`,
+            app_label: app ? `${app.name} (${app.package_id})` : appPackage,
             app_file: (fileInput && fileInput.files.length > 0) ? fileInput.files[0] : null,
             capabilities: {
                 "platformName": device.platform === 'android' ? "Android" : "iOS",
@@ -1030,11 +1142,82 @@ const MissionLogic = {
         // Update URL input field with the configuration details
         const urlInput = document.getElementById('urlInput');
         if (urlInput) {
-            urlInput.value = `Mobile: ${device.name} - App: ${appPackage}`;
+            urlInput.value = this.mobileConfigLabel(State.pendingMobileConfig);
             urlInput.disabled = true;
         }
+        this.updateTargetEnvironmentDisplay();
 
         UI.toast('Mobile platform configured successfully', 'success');
+    },
+
+    editMobileConfig() {
+        const mobileRadio = document.querySelector('input[name="platformType"][value="mobile"]');
+        if (mobileRadio) mobileRadio.checked = true;
+        this.loadMobileDevices().then(() => this.showMobileConfigPopup());
+    },
+
+    mobileConfigLabel(config) {
+        if (!config) return '';
+        const provider = config.provider === 'gads' ? 'Real Device' : 'Cloud Emulator';
+        const device = config.device_label || config.device_id || 'No device';
+        const app = config.app_label || config.app || 'No app';
+        return `Mobile: ${provider} - ${device} - ${app}`;
+    },
+
+    updateTargetEnvironmentDisplay() {
+        const platformType = document.querySelector('input[name="platformType"]:checked')?.value || 'web';
+        const input = document.getElementById('urlInput');
+        const summary = document.getElementById('mobile-config-summary');
+        if (!input || !summary) return;
+
+        if (platformType !== 'mobile') {
+            input.style.display = 'block';
+            summary.style.display = 'none';
+            return;
+        }
+
+        input.style.display = 'none';
+        summary.style.display = 'block';
+        const config = State.pendingMobileConfig;
+        if (!config) {
+            summary.innerHTML = `
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:12px">
+                    <div>
+                        <div style="font-weight:800; font-size:13px">Mobile configuration required</div>
+                        <div style="font-size:12px; color:var(--text-muted); margin-top:3px">Select a device or cloud target and application.</div>
+                    </div>
+                    <span class="badge badge-blue">Configure</span>
+                </div>`;
+            return;
+        }
+
+        const provider = config.provider === 'gads' ? 'Real Device (GADS)' : 'Cloud Emulator';
+        const esc = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[ch]));
+        const device = esc(config.device_label || config.device_id || 'Unknown device');
+        const app = esc(config.app_label || config.app || 'No app selected');
+        const build = esc(config.app_file ? config.app_file.name : 'No build file');
+        const appium = esc(config.server_url || config.appium_url || (config.provider === 'gads' ? 'https://devicehub.qa.fortinet-us.com/grid' : 'Runtime Appium'));
+        const platform = esc(String(config.platform || '').toUpperCase());
+        summary.innerHTML = `
+            <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px">
+                <div style="min-width:0">
+                    <div style="font-weight:800; font-size:13px; margin-bottom:4px">${provider}</div>
+                    <div style="font-size:12px; color:var(--text-secondary); line-height:1.55">
+                        <div><strong>Device:</strong> ${device}</div>
+                        <div><strong>Platform:</strong> ${platform}</div>
+                        <div><strong>App:</strong> <span style="font-family:var(--font-mono); font-size:11px">${app}</span></div>
+                        <div><strong>Appium:</strong> <span style="font-family:var(--font-mono); font-size:11px">${appium}</span></div>
+                        <div><strong>Build:</strong> ${build}</div>
+                    </div>
+                </div>
+                <span class="badge badge-blue" style="white-space:nowrap">Modify</span>
+            </div>`;
     },
     goBack() { State.stage = 0; MissionView.render(); },
     setReviewTab(t) { State.reviewSubTab = t; MissionView.render(); },
@@ -1219,17 +1402,20 @@ const MissionLogic = {
         State.plan = plan;
 
         State.taskStatus = t.status;
+        State.executionState = t.execution_state || null;
         State.taskUrl = t.url; State.taskGoal = t.goal; State.taskVideoUrl = t.video_url || '';
-        State.stage = t.status === 'planning' ? 2 : (t.status === 'running' ? 3 : (t.status === 'completed' ? 4 : 2));
+        State.stage = t.status === 'planning' ? 2 : (['running', 'recovering'].includes(t.status) ? 3 : (['completed', 'achieved', 'failed'].includes(t.status) ? 4 : 2));
         
         // Load report history for any task that has started
-        if (['running', 'completed', 'failed'].includes(t.status)) {
+        if (['running', 'recovering', 'completed', 'achieved', 'failed'].includes(t.status)) {
             const report = await (await Auth.fetch(`/tasks/${tid}/report`)).json();
             State.history = report.history || [];
             State.timeline = report.timeline || [];
             State.uiux = report.uiux || null;
             State.failureReason = t.failure_reason || null;
             State.pythonSource = report.python_source || null;
+            State.executionState = report.execution_state || State.executionState;
+            State.taskVideoUrl = report.video_url || State.taskVideoUrl || '';
         } else {
             State.history = [];
             State.timeline = [];
@@ -1244,7 +1430,7 @@ const MissionLogic = {
     setStage(s) {
         if (State.taskId) {
             // Allow navigation when mission is NOT running (can navigate freely for pending/completed/failed)
-            const nonNavigableStates = ['running'];
+            const nonNavigableStates = ['running', 'recovering'];
             if (nonNavigableStates.includes(State.taskStatus)) {
                 UI.toast(`Mission is ${State.taskStatus}, cannot change stage.`, 'warning');
                 return;
@@ -1274,6 +1460,71 @@ const MissionLogic = {
         if (res.ok) { 
             UI.toast(isPublic ? 'Mission shared with group' : 'Mission unshared', 'success'); 
             MissionView.loadDashboardData(); 
+        }
+    },
+    async createShareLink(tid) {
+        const res = await Auth.fetch(`/tasks/${tid}/share-link`, { method: 'POST' });
+        const data = await res.json();
+        UI.showShareLink(data.share_url);
+        const copied = await UI.copyToClipboard(data.share_url, { silent: true });
+        if (copied) UI.toast('Public mission link copied', 'success');
+        return data.share_url;
+    },
+    async openSharedTask(shareToken) {
+        State.shareMode = true;
+        State.shareToken = shareToken;
+        const taskRes = await fetch(`/public/tasks/${shareToken}`);
+        const t = await taskRes.json();
+        if (!taskRes.ok) throw new Error(t.detail || 'Shared mission not found');
+
+        State.taskId = t.id;
+        State.taskStatus = t.status;
+        State.executionState = t.execution_state || null;
+        State.taskUrl = t.url;
+        State.taskMission = t.mission;
+        State.taskGoal = t.goal;
+        State.taskVideoUrl = t.video_url || '';
+        State.taskGroup = t.group || 'Shared';
+        State.taskCredential = 'Hidden';
+        State.taskConfigMap = 'Hidden';
+
+        let plan = t.plan;
+        if (Array.isArray(plan)) plan = { steps: plan };
+        else if (plan && !plan.steps) plan = { steps: [] };
+        State.plan = plan;
+        State.stage = t.status === 'planning' ? 2 : (['running', 'recovering'].includes(t.status) ? 3 : (['completed', 'achieved', 'failed'].includes(t.status) ? 4 : 2));
+
+        if (['running', 'recovering', 'completed', 'achieved', 'failed'].includes(t.status)) {
+            const reportRes = await fetch(`/public/tasks/${shareToken}/report`);
+            const report = await reportRes.json();
+            if (!reportRes.ok) throw new Error(report.detail || 'Shared mission report not found');
+            State.history = report.history || [];
+            State.timeline = report.timeline || [];
+            State.uiux = report.uiux || null;
+            State.failureReason = t.failure_reason || null;
+            State.pythonSource = null;
+            State.executionState = report.execution_state || State.executionState;
+            State.taskVideoUrl = report.video_url || State.taskVideoUrl || '';
+        }
+
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        const missionViewport = document.getElementById('mission-viewport');
+        if (missionViewport) missionViewport.classList.add('active');
+        MissionView.render();
+
+        if (State.sharePoller) clearInterval(State.sharePoller);
+        if (['running', 'recovering'].includes(State.taskStatus)) {
+            State.sharePoller = setInterval(async () => {
+                try {
+                    await MissionLogic.openSharedTask(shareToken);
+                    if (!['running', 'recovering'].includes(State.taskStatus) && State.sharePoller) {
+                        clearInterval(State.sharePoller);
+                        State.sharePoller = null;
+                    }
+                } catch (e) {
+                    console.error(e);
+                }
+            }, 5000);
         }
     },
     async dispatchToMQ() {
@@ -1561,8 +1812,32 @@ const MissionLogic = {
                 }
                 if (State.viewerIndex === -1) this.updateViewerUI(); // Only update UI if in LIVE mode
             }
+            if(d.status === 'recovering') {
+                State.taskStatus = 'recovering';
+                State.executionState = {
+                    ...(State.executionState || {}),
+                    recovery_attempts: d.recovery_attempts,
+                    failure_category: d.failure_category,
+                    last_error: d.error
+                };
+                MissionView.render();
+            }
             if(d.status === 'completed') {
                 State.taskVideoUrl = d.video_url || State.taskVideoUrl || '';
+                State.taskStatus = 'completed';
+                State.stage = 4;
+                MissionView.render();
+            }
+            if(d.status === 'achieved') {
+                State.taskVideoUrl = d.video_url || State.taskVideoUrl || '';
+                State.taskStatus = 'achieved';
+                State.stage = 4;
+                MissionView.render();
+            }
+            if(d.status === 'failed') {
+                State.taskVideoUrl = d.video_url || State.taskVideoUrl || '';
+                State.taskStatus = 'failed';
+                State.failureReason = d.error || State.failureReason;
                 State.stage = 4;
                 MissionView.render();
             }
@@ -1572,47 +1847,83 @@ const MissionLogic = {
 
 const Onboarding = {
     steps: [
-        { selector: '.sidebar-brand', title: 'Welcome to AUTO CORE', content: 'This is your AI-powered End-to-End Automation Agent. Let’s take a quick tour of the main features.' },
-        { selector: '.side-btn[data-tab="tab-task"]', title: 'Mission Control', content: 'Create and orchestrate new automation missions here. You can define goals and watch the AI execute them in real-time.' },
-        { selector: '.side-btn[data-tab="tab-knowledge"]', title: 'Knowledge Base', content: 'Upload product documentation (PDF/MD). The AI uses this "brain" to understand complex workflows and technical details.' },
-        { selector: '.side-btn[data-tab="tab-credentials"]', title: 'Credentials Vault', content: 'Securely store test accounts and OTP email settings. The AI automatically fetches verification codes during login flows.' },
-        { selector: '.side-btn[data-tab="tab-cases"]', title: 'Case Archive', content: 'Review and refine recorded executions into reusable automation cases. Export them as clean Python/Playwright scripts.' },
-        { selector: '.side-btn[data-tab="tab-community"]', title: 'Feedback Center', content: 'Need help or found a bug? Post questions and interact with the developer team directly from here.' },
-        { selector: '#user-display', title: 'Account Status', content: 'Your currently active profile and group permissions. Use the logout button to switch accounts.' }
+        { selector: '.sidebar-brand', title: 'AUTO CORE', content: 'AUTO CORE is the shared workspace for building, running, and reviewing reusable automation. The left menu is grouped by workflow: author tests, run tests, manage resources, and configure settings.' },
+        { selector: '.nav-group:nth-child(1) .nav-parent', title: 'Test Cases', content: 'Use this group when you are creating or maintaining automation. It contains the Automation Library and the AI Generator.' },
+        { selector: '.side-btn[data-tab="tab-cases"]', title: 'Automation Library', content: 'Open saved test cases and Craft Space. Craft Space is where reusable Lego blocks, credentials, and tools are assembled into stable test flows.' },
+        { selector: '.side-btn[data-tab="tab-task"]', title: 'Generator', content: 'Generate a mission from a goal, project, credentials, ConfigMap, and target environment. The planner prefers verified Lego blocks and falls back to dynamic exploration only when needed.' },
+        { selector: '.nav-group:nth-child(2) .nav-parent', title: 'Runners', content: 'Use this group after a test case exists. Run Test launches saved cases against a selected web or mobile environment; Test Runs tracks execution history.' },
+        { selector: '.side-btn[data-tab="tab-runners"]', title: 'Run Test', content: 'Pick a project, choose web or mobile, bind runtime variables like device/Appium settings, select a saved case, and dispatch it.' },
+        { selector: '.side-btn[data-tab="tab-test-runs"]', title: 'Test Runs', content: 'Review test-case executions, filter by project, open run details, and jump to generated Allure reports when available.' },
+        { selector: '.side-btn[data-tab="tab-history"]', title: 'Mission History', content: 'Review AI mission executions, timelines, generated source, UI/UX checks, and failure context from exploratory runs.' },
+        { selector: '.nav-group:nth-child(3) .nav-parent', title: 'Resources', content: 'Manage reusable inputs for automation: credential vault entries, OTP mailboxes, POP3 server settings, and project ConfigMaps.' },
+        { selector: '.side-btn[data-tab="tab-credentials"]', title: 'Credentials', content: 'Store product logins, OTP-only mailboxes, and POP3 server details. Credentials can be used by missions and Craft Space blocks.' },
+        { selector: '.side-btn[data-tab="tab-knowledge"]', title: 'ConfigMap', content: 'Upload or maintain project-specific configuration and reference data that the planner can use while generating flows.' },
+        { selector: '.nav-group:nth-child(4) .nav-parent', title: 'Settings', content: 'Use settings for account-level controls and support/API request workflows.' },
+        { selector: '.side-btn[data-tab="tab-profile"]', title: 'Accounts', content: 'Manage your profile settings and account-level preferences.' },
+        { selector: '.side-btn[data-tab="tab-community"]', title: 'API Request', content: 'Submit requests, issues, or API-related feedback directly from the product workspace.' },
+        { selector: '#user-display', title: 'Current User', content: 'This shows your signed-in user and permissions. Use logout when switching accounts or groups.' }
     ],
     tabTours: {
         'tab-task': [
-            { selector: '.header-title-box', title: 'Mission Control', content: 'This is where you orchestrate end-to-end automation. You can start new missions or monitor existing ones.' },
-            { selector: '.btn-header', title: 'New Mission', content: 'Click here to initialize a new AI-powered task. You will define a target and a goal, and the AI will take care of the rest.' },
-            { selector: '#taskSearch', title: 'Quick Search', content: 'Find specific missions by goal or ID as your library grows.' },
-            { selector: '#task-table-body', title: 'Execution Log', content: 'Track real-time progress, review success rates, and access detailed reports for every mission.' }
+            { selector: '.header-title-box', title: 'Generator Dashboard', content: 'Generator is for AI-authored missions. Start here when you want the system to plan from a natural-language goal.' },
+            { selector: '.btn-header', title: 'New Mission', content: 'Create a mission draft. You will choose project context, credentials, platform, target, generation mode, and UI/UX analysis settings before launch.' },
+            { selector: '#taskSearch', title: 'Search Missions', content: 'Find previous missions by goal or identifier. This is useful when comparing regenerated plans or debugging a failed flow.' },
+            { selector: '#statusFilter', title: 'Status Filter', content: 'Filter planning, running, recovering, completed, achieved, and failed missions.' },
+            { selector: '#task-table-body', title: 'Mission List', content: 'Open mission details, share links, regenerate plans, or inspect completed reports and source output.' }
         ],
         'tab-mission-config': [
-            { selector: '#groupSelect', title: 'Project Context', content: 'Select which project this mission belongs to. This helps the AI use the correct knowledge base and logic.' },
-            { selector: '#credSelect', title: 'Credentials', content: 'Pick a saved credential. The AI will use this to automatically log in and handle any 2FA/OTP requirements.' },
-            { selector: '#urlInput', title: 'Target Environment', content: 'Where should the AI run the test? Provide the base URL of your application.' },
-            { selector: '#goalInput', title: 'The Goal', content: 'Describe what you want to achieve in plain English (e.g., "Create a user named Admin-1 and verify the status").' },
-            { selector: 'input[name="genMode"]', title: 'AI Thinking Style', content: '"Fuzzy" is faster for simple UI tasks. "Precise" forces the AI to cross-reference the Knowledge Base for complex product logic.' },
-            { selector: '#uiuxToggle', title: 'Agentic Skill', content: 'Enable this to have the AI perform extra UI/UX checks and visual validation at every step.' },
-            { selector: '.btn-blue', title: 'Launch', content: 'Once ready, start the orchestration. You will see the AI plan its strategy before execution begins.' }
+            { selector: '#groupSelect', title: 'Project Context', content: 'Select the project/group. This scopes credentials, ConfigMaps, Lego blocks, and generated cases.' },
+            { selector: '#credSelect', title: 'Credentials', content: 'Pick a vault entry. It may contain a product login, an OTP-only mailbox, or both. OTP entries can include a POP3 server.' },
+            { selector: '#urlInput', title: 'Target Environment', content: 'For web runs, enter the base URL. For mobile runs, configure the device, app, Appium, and build file through the mobile setup dialog.' },
+            { selector: '#goalInput', title: 'Goal', content: 'Describe the expected business outcome. Include object names, verification needs, and cleanup expectations when possible.' },
+            { selector: 'input[name="genMode"]', title: 'Generation Mode', content: 'Fuzzy is faster for common UI work. Precise leans harder on project knowledge and verified blocks for product-specific flows.' },
+            { selector: '#uiuxToggle', title: 'UI/UX Analysis', content: 'Enable this when you want extra visual and usability checks during execution.' },
+            { selector: '.btn-blue', title: 'Start Planning', content: 'Launch the mission. The planner chooses matching Lego blocks first, then uses dynamic exploration for missing steps.' }
         ],
         'tab-knowledge': [
-            { selector: '#kb-upload-zone', title: 'Knowledge Ingestion', content: 'Drag and drop PDF or Markdown files here. The system will index them to provide context-aware automation.' },
-            { selector: '#kb-file-list', title: 'Document Library', content: 'Manage your uploaded technical documents. The AI "Brain" consults these files whenever it encounters complex product logic.' }
+            { selector: '.header-title-box', title: 'ConfigMap Resources', content: 'ConfigMaps store project-specific data and reference content used by planning and execution.' },
+            { selector: '#kb-upload-zone', title: 'Upload Resources', content: 'Upload supported files for indexing. These resources help the planner reason about product-specific setup and verification.' },
+            { selector: '#kb-file-list', title: 'Resource Library', content: 'Review, search, and maintain uploaded resources available to your project.' }
         ],
         'tab-credentials': [
-            { selector: '#cred-table-container', title: 'Secrets Management', content: 'Safely store product login credentials. You can also link OTP email accounts for automated 2FA handling.' }
+            { selector: '.btn-header', title: 'Add Credential', content: 'Create product login credentials, OTP-only mailbox credentials, or a combined entry. Product username/password are optional when only OTP activation mail is needed.' },
+            { selector: '#cred-table-container', title: 'Credential Vault', content: 'Manage product logins, OTP email passwords, and POP3 server values. The default POP3 server is pop.gmail.com and can be changed per credential.' }
         ],
         'tab-cases': [
-            { selector: '#tab-cases .header-nav-tabs', title: 'Library Management', content: 'Switch between your mission history and the Lego-based Craft Space.' }
+            { selector: '#tab-cases .header-nav-tabs', title: 'Library Views', content: 'Test Cases lists saved reusable cases. Craft Space opens the block-based editor for composing and saving Lego workflows.' },
+            { selector: '#case-search', title: 'Search Cases', content: 'Find saved cases by name, goal, project, or tags before editing or running them.' },
+            { selector: '#library-main-content', title: 'Saved Cases', content: 'Open case details, preview generated source, disable outdated cases, or move into Craft Space to create new ones.' }
         ],
         'tab-craft': [
-            { selector: '#registry-list', title: 'Component Registry', content: 'Select basic blocks, meta-cases, or tools. Filter them by the global project selector at the top.' },
-            { selector: '#composed-canvas', title: 'Assembly Canvas', content: 'Drag or click items to add them here. Each step has move/delete controls and parameter chips.' },
-            { selector: '.step-btn', title: 'Parameter Tuning', content: 'Click "EDIT" on any step to open a popup where you can configure values or bind secrets from the Vault.' },
-            { selector: '#flow-overview', title: 'Execution Map', content: 'Visualize your entire test flow in this high-level summary view.' },
-            { selector: '.ai-builder-panel', title: 'AI Test Architect', content: 'Ask the AI to build complex flows for you. It understands your project context and automatically links the right components.' },
-            { selector: '.assembly-actions', title: 'Finalize', content: 'Clear your progress or save the entire composition back to the library as a new Meta Lego.' }
+            { selector: '.browser-tabs', title: 'Pick Source', content: 'Use Test to pick saved cases and verified Lego actions, Tool to add agentic helpers such as OTP/UI analysis, and Cred to bind vault entries.' },
+            { selector: '#registry-list', title: 'Pick Blocks', content: 'Click registry items to add them to the canvas. Blocks expose typed parameters and may use placeholders for runner-time values.' },
+            { selector: '#skills-area', title: 'Active Tools', content: 'Tool selections appear here. These agentic helpers are available to the assembled flow.' },
+            { selector: '#composed-canvas', title: 'Assembly Canvas', content: 'Build the execution order here. Each step can be moved, deleted, or configured.' },
+            { selector: '.step-btn', title: 'Configure Step', content: 'Use the edit button on a step to set parameters, bind credentials, or use placeholders like runner-selected mobile device values.' },
+            { selector: '#flow-overview', title: 'Execution Map', content: 'This summarizes the final flow so you can review order and dependencies before saving.' },
+            { selector: '.ai-builder-panel', title: 'AI Tool', content: 'Describe the flow you want and let AI Test Builder assemble candidate steps using available blocks and project context.' },
+            { selector: '.assembly-actions', title: 'Save Case', content: 'Preview source, clear the draft, or save the assembled flow back to the Automation Library.' }
+        ],
+        'tab-runners': [
+            { selector: '.header-title-box', title: 'Run Test', content: 'Run Test executes saved cases against a selected environment. Use it when the test design is already in the library.' },
+            { selector: '#runner-project-select', title: 'Project', content: 'Choose the project to filter available test cases and resource bindings.' },
+            { selector: '.type-toggle', title: 'Test Type', content: 'Switch between web and mobile execution. Mobile runs can bind a runtime device, Appium URL, app package, and uploaded build.' },
+            { selector: '#runner-url', title: 'Web Target', content: 'For web tests, set the target base URL used by the selected case.' },
+            { selector: '.runner-upload-zone', title: 'Mobile Build', content: 'For mobile tests, upload an APK, AAB, or IPA when the run should install a specific build.' }
+        ],
+        'tab-test-runs': [
+            { selector: '.header-title-box', title: 'Test Runs', content: 'This dashboard tracks executions started from Run Test.' },
+            { selector: '#test-run-project-filter', title: 'Project Filter', content: 'Filter run history to one project or review all projects together.' },
+            { selector: '#test-runs-table-container', title: 'Run Table', content: 'See status, duration, project, details, generated reports, and cleanup actions for each run.' },
+            { selector: '#test-runs-pagination', title: 'Pagination', content: 'Adjust page size and move through long run history.' }
+        ],
+        'tab-profile': [
+            { selector: '.header-title-box', title: 'Account Settings', content: 'Manage account-level settings such as profile details and password changes.' },
+            { selector: '#profile-content', title: 'Profile Controls', content: 'Review and update the settings available to your account.' }
+        ],
+        'tab-community': [
+            { selector: '.header-title-box', title: 'API Request', content: 'Use this area to submit requests, report issues, or communicate API-related needs.' },
+            { selector: '#issue-content-area', title: 'Request Center', content: 'Create and review requests with enough context for follow-up.' }
         ]
     },
     currentIndex: 0,
@@ -1746,6 +2057,13 @@ const Onboarding = {
 
 const Auth = {
     getHeaders() { return { 'Authorization': `Bearer ${State.token}`, 'Content-Type': 'application/json' }; },
+    decodeTokenPayload(token) {
+        const payloadPart = token?.split('.')[1];
+        if (!payloadPart) throw new Error('Malformed authentication token');
+        const base64 = payloadPart.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64.padEnd(base64.length + ((4 - base64.length % 4) % 4), '=');
+        return JSON.parse(atob(padded));
+    },
     async fetch(url, options = {}) {
         if (!State.token) {
             UI.toast('Authentication required. Please log in again.', 'error');
@@ -1806,28 +2124,61 @@ const Auth = {
             const res = await this.fetch('/health/ai-server', { skipToast: true });
             const data = await res.json();
             const dot = document.getElementById('ai-status-dot'), text = document.getElementById('ai-status-text');
-            if (dot && text) { dot.className = `status-dot ${data.status}`; text.style.color = data.status === 'disconnected' ? 'var(--danger)' : 'rgba(255,255,255,0.4)'; }
+            if (dot && text) {
+                const label = data.status === 'connected'
+                    ? 'AI Server Online'
+                    : data.status === 'unstable'
+                        ? 'AI Server Slow'
+                        : 'AI Server Offline';
+                const details = data.msg || data.error || (data.model ? `Model: ${data.model}` : 'AI Server Status');
+                dot.className = `status-dot ${data.status}`;
+                dot.title = details;
+                text.textContent = label;
+                text.title = details;
+                text.style.color = data.status === 'disconnected' ? 'var(--danger)' : 'rgba(255,255,255,0.4)';
+            }
         } catch (e) {}
     },
     init() {
+        const shareToken = new URLSearchParams(window.location.search).get('share');
+        if (shareToken) {
+            State.shareMode = true;
+            State.shareToken = shareToken;
+            MissionLogic.openSharedTask(shareToken).catch(e => {
+                console.error(e);
+                UI.toast(e.message || 'Shared mission unavailable', 'error');
+            });
+            return;
+        }
+        State.token = localStorage.getItem('token');
         if (State.token) {
+            let payload;
             try {
-                const payload = JSON.parse(atob(State.token.split('.')[1]));
-                State.user = payload.sub;
-                // Force sync role from token if missing or mismatched
-                const tokenRole = payload.role;
-                if (tokenRole) {
-                    State.role = tokenRole;
-                    localStorage.setItem('role', tokenRole);
-                } else {
-                    State.role = localStorage.getItem('role') || 'user';
-                }
-                console.log("Auth Init:", { user: State.user, role: State.role });
+                payload = this.decodeTokenPayload(State.token);
+            } catch (e) {
+                console.error("Token Init Error:", e);
+                this.logout();
+                return;
+            }
+            State.user = payload.sub || localStorage.getItem('username') || 'User';
+            // Force sync role from token if missing or mismatched
+            const tokenRole = payload.role;
+            if (tokenRole) {
+                State.role = tokenRole;
+                localStorage.setItem('role', tokenRole);
+            } else {
+                State.role = localStorage.getItem('role') || 'user';
+            }
+            console.log("Auth Init:", { user: State.user, role: State.role });
+            try {
                 this.showMainUI();
-                Onboarding.init();  // Now async, checks server for onboarding status
-                this.checkAIServerStatus();
-                setInterval(() => this.checkAIServerStatus(), 10000);
-            } catch (e) { console.error("Token Init Error:", e); this.logout(); }
+            } catch (e) {
+                console.error("UI Init Error:", e);
+                UI.toast('Failed to initialize workspace. Check console for details.', 'error');
+            }
+            Onboarding.init();  // Now async, checks server for onboarding status
+            this.checkAIServerStatus();
+            setInterval(() => this.checkAIServerStatus(), 10000);
         } else { this.logout(); }
     }
 
@@ -1929,18 +2280,18 @@ document.querySelectorAll('.side-btn').forEach(btn => {
         const target = (t === 'tab-task') ? document.getElementById('mission-viewport') : document.getElementById(t);
         if (target) target.classList.add('active');
         if (t === 'tab-task') { Generator.load(); Onboarding.startTabTour('tab-task'); }
-        else if (t === 'tab-cases') { CaseArchive.load(); }
+        else if (t === 'tab-cases') { CaseArchive.load(); setTimeout(() => Onboarding.startTabTour('tab-cases'), 500); }
 
-        else if (t === 'tab-knowledge') { ConfigMap.load(); }
-        else if (t === 'tab-credentials') { CredentialsVault.load(); Onboarding.startTabTour('tab-credentials'); }
-        else if (t === 'tab-community') CommunityCenter.load();
-        else if (t === 'tab-profile') ProfileView.load();
+        else if (t === 'tab-knowledge') { ConfigMap.load(); setTimeout(() => Onboarding.startTabTour('tab-knowledge'), 500); }
+        else if (t === 'tab-credentials') { CredentialsVault.load(); setTimeout(() => Onboarding.startTabTour('tab-credentials'), 500); }
+        else if (t === 'tab-community') { CommunityCenter.load(); setTimeout(() => Onboarding.startTabTour('tab-community'), 500); }
+        else if (t === 'tab-profile') { ProfileView.load(); setTimeout(() => Onboarding.startTabTour('tab-profile'), 500); }
         else if (t === 'tab-admin-users') AdminPanel.load('users');
         else if (t === 'tab-admin-groups') AdminPanel.load('groups');
         else if (t === 'tab-admin-mobile-apps') AdminPanel.load('mobile-apps');
         else if (t === 'tab-admin-logs') AdminPanel.load('logs');
-        else if (t === 'tab-runners') { Runners.load(); }
-        else if (t === 'tab-test-runs') { TestRunsTab.load(); }
+        else if (t === 'tab-runners') { Runners.load(); setTimeout(() => Onboarding.startTabTour('tab-runners'), 500); }
+        else if (t === 'tab-test-runs') { TestRunsTab.load(); setTimeout(() => Onboarding.startTabTour('tab-test-runs'), 500); }
         else if (t === 'tab-history') { HistoryTab.load(); }
         else if (t === 'tab-admin-tools') ToolManagement.load();
     };
@@ -2314,14 +2665,14 @@ const CaseArchive = {
                 </div>`).join('');
         } else if (State.browserTab === 'cred') {
             const filtered = (State.credentials || []).filter(c => {
-                const matchSearch = c.name.toLowerCase().includes(q) || c.username.toLowerCase().includes(q);
+                const matchSearch = c.name.toLowerCase().includes(q) || String(c.username || '').toLowerCase().includes(q) || String(c.email_user || '').toLowerCase().includes(q);
                 const matchProject = !selectedProject || c.group === selectedProject;
                 return matchSearch && matchProject;
             });
             html = filtered.map(c => `
                 <div class="comp-item cred" onclick="CaseArchive.injectCredential('${c.id}')">
                     <div class="comp-name"><i data-lucide="key" style="width:12px; height:12px; margin-right:4px"></i>${c.name}</div>
-                    <div class="comp-desc" style="font-size:11px; color:var(--text-muted)">${c.username}</div>
+                    <div class="comp-desc" style="font-size:11px; color:var(--text-muted)">${c.username || c.email_user || 'OTP only'}</div>
                 </div>`).join('');
         }
         
@@ -2366,21 +2717,23 @@ const CaseArchive = {
         if (!cred) return;
         
         // 1. Smart Login Injection/Fill
-        let loginStep = State.composedSteps.find(s => s.action === 'core.web.login' || s.action.includes('login'));
-        const loginParams = { username: cred.username, password: cred.password };
-        
-        if (loginStep) {
-            loginStep.params = { ...(loginStep.params || {}), ...loginParams };
-            loginStep.thought = `Auto-filled with ${cred.name}`;
-            UI.toast(`Auto-filled login step with ${cred.name}`, 'success');
-        } else {
-            State.composedSteps.unshift({ 
-                id: Date.now()+Math.random(), 
-                action: 'core.web.login', 
-                params: loginParams, 
-                thought: `Initialize session with ${cred.name}` 
-            });
-            UI.toast(`Injected login step with ${cred.name}`, 'success');
+        if (cred.username && cred.password) {
+            let loginStep = State.composedSteps.find(s => s.action === 'core.web.login' || s.action.includes('login'));
+            const loginParams = { username: cred.username, password: cred.password };
+            
+            if (loginStep) {
+                loginStep.params = { ...(loginStep.params || {}), ...loginParams };
+                loginStep.thought = `Auto-filled with ${cred.name}`;
+                UI.toast(`Auto-filled login step with ${cred.name}`, 'success');
+            } else {
+                State.composedSteps.unshift({ 
+                    id: Date.now()+Math.random(), 
+                    action: 'core.web.login', 
+                    params: loginParams, 
+                    thought: `Initialize session with ${cred.name}` 
+                });
+                UI.toast(`Injected login step with ${cred.name}`, 'success');
+            }
         }
 
         // 2. Automated OTP Association
@@ -2389,7 +2742,8 @@ const CaseArchive = {
                 name: 'otp_fetcher', 
                 icon: 'mail', 
                 linked_email: cred.email_user, 
-                email_pass: cred.email_pass 
+                email_pass: cred.email_pass,
+                pop3_server: cred.pop3_server || 'pop.gmail.com'
             };
             const existingIdx = State.activeSkills.findIndex(s => s.name === 'otp_fetcher');
             if (existingIdx !== -1) {
@@ -2681,12 +3035,28 @@ ${res.source}
         }).join('') + (allKeys.length > 5 ? `<div class="param-chip">+${allKeys.length - 5} more</div>` : '');
     },
 
+    escapeAttr(value) {
+        return String(value ?? '').replace(/[&<>"']/g, ch => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[ch]));
+    },
+
     openStepConfig(id) {
         const step = State.composedSteps.find(s => s.id === id);
         if (!step) return;
 
         const block = (State.registry || []).find(b => b.name === step.action);
+        if (step.action === 'mobile.launch_appium_session') {
+            this.openAppiumSessionConfig(step);
+            return;
+        }
+
         const paramKeys = (block && block.steps && block.steps.parameters) ? Object.keys(block.steps.parameters) : Object.keys(step.params || {});
+        const escapeAttr = this.escapeAttr;
 
         const content = `
             <div class="step-config-panel">
@@ -2695,20 +3065,30 @@ ${res.source}
                     <button class="btn btn-outline btn-xs" onclick="UI.closeModal()"><i data-lucide="x"></i></button>
                 </div>
                 <div class="config-grid">
-                    ${paramKeys.map(p => `
+                    ${paramKeys.map(p => {
+                        const meta = block?.steps?.parameters?.[p] || {};
+                        const options = Array.isArray(meta.enum) ? meta.enum : [];
+                        const currentValue = step.params[p] || '';
+                        const inputHtml = options.length
+                            ? `<select id="cfg-val-${p}" onchange="window.CaseArchive.updateParam(${step.id}, '${p}', this.value)">
+                                    <option value="">Default</option>
+                                    ${options.map(o => `<option value="${escapeAttr(o)}" ${currentValue === o ? 'selected' : ''}>${escapeAttr(o)}</option>`).join('')}
+                               </select>`
+                            : `<input type="text" id="cfg-val-${p}" value="${escapeAttr(currentValue)}" 
+                                       placeholder="Enter value..."
+                                       oninput="window.CaseArchive.updateParam(${step.id}, '${p}', this.value)">`;
+                        return `
                         <div class="config-row">
                             <label>${p}</label>
                             <div class="config-input-group">
-                                <input type="text" id="cfg-val-${p}" value="${step.params[p] || ''}" 
-                                       placeholder="Enter value..."
-                                       oninput="window.CaseArchive.updateParam(${step.id}, '${p}', this.value)">
+                                ${inputHtml}
                                 <select onchange="window.CaseArchive.bindSource(${step.id}, '${p}', this.value); document.getElementById('cfg-val-${p}').value = State.composedSteps.find(s=>s.id===${step.id}).params['${p}']">
                                     <option value="">Static</option>
                                     <option value="cred" ${String(step.params[p]).includes('{{') ? 'selected' : ''}>Vault</option>
                                 </select>
                             </div>
                         </div>
-                    `).join('')}
+                    `}).join('')}
                 </div>
                 <div style="margin-top: 24px; display: flex; justify-content: flex-end;">
                     <button class="btn btn-blue" onclick="UI.closeModal(); window.CaseArchive.renderComposedCanvas();">Done</button>
@@ -2717,6 +3097,130 @@ ${res.source}
         `;
         UI.modal(content);
         lucide.createIcons({ props: { query: '.step-config-panel' } });
+    },
+
+    openAppiumSessionConfig(step) {
+        step.params = step.params || {};
+        step.params.target_type = step.params.target_type || 'physical';
+        step.params.platform = step.params.platform || 'ios';
+        if (step.params.target_type === 'physical' && !step.params.udid) {
+            step.params.udid = '{{mobile.udid}}';
+        }
+        if (step.params.target_type === 'emulator' && !step.params.appium_url) {
+            step.params.appium_url = '{{mobile.appium_url}}';
+        }
+
+        const escapeAttr = this.escapeAttr;
+        const targetType = step.params.target_type;
+        const platform = step.params.platform;
+        const devices = this.getAppiumSessionDeviceOptions(platform);
+        const udidValue = step.params.udid || '{{mobile.udid}}';
+        const deviceOptions = devices.length
+            ? devices.map(d => {
+                const value = d.udid || d.id || '';
+                const label = `${d.name || value} (${d.version || 'unknown'}) [${String(d.platform || '').toUpperCase()}]`;
+                return `<option value="${escapeAttr(value)}" ${udidValue === value ? 'selected' : ''}>${escapeAttr(label)}</option>`;
+            }).join('')
+            : '<option value="">No agent-mobile devices found</option>';
+
+        const content = `
+            <div class="step-config-panel">
+                <div class="config-header">
+                    <h3>Configure: ${step.action}</h3>
+                    <button class="btn btn-outline btn-xs" onclick="UI.closeModal()"><i data-lucide="x"></i></button>
+                </div>
+                <div class="config-grid">
+                    <div class="config-row">
+                        <label>target_type</label>
+                        <div class="config-input-group">
+                            <select id="cfg-val-target_type" onchange="window.CaseArchive.updateAppiumSessionParam(${step.id}, 'target_type', this.value)">
+                                <option value="physical" ${targetType === 'physical' ? 'selected' : ''}>Physical Device</option>
+                                <option value="emulator" ${targetType === 'emulator' ? 'selected' : ''}>Emulator</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="config-row">
+                        <label>platform</label>
+                        <div class="config-input-group">
+                            <select id="cfg-val-platform" onchange="window.CaseArchive.updateAppiumSessionParam(${step.id}, 'platform', this.value)">
+                                <option value="ios" ${platform === 'ios' ? 'selected' : ''}>iOS</option>
+                                <option value="android" ${platform === 'android' ? 'selected' : ''}>Android</option>
+                            </select>
+                        </div>
+                    </div>
+                    ${targetType === 'physical' ? `
+	                    <div class="config-row">
+	                        <label>udid</label>
+	                        <div class="config-input-group">
+	                            <select id="cfg-val-udid" onchange="window.CaseArchive.updateParam(${step.id}, 'udid', this.value)">
+	                                <option value="{{mobile.udid}}" ${udidValue === '{{mobile.udid}}' ? 'selected' : ''}>Runner-selected device</option>
+	                                ${deviceOptions}
+	                            </select>
+	                            <button class="btn btn-outline btn-xs" onclick="window.CaseArchive.refreshAppiumDevices(${step.id})" title="Refresh devices"><i data-lucide="refresh-cw"></i></button>
+	                        </div>
+                    </div>` : `
+	                    <div class="config-row">
+	                        <label>appium_url</label>
+	                        <div class="config-input-group">
+	                            <input type="text" id="cfg-val-appium_url" value="${escapeAttr(step.params.appium_url || '')}"
+	                                   placeholder="{{mobile.appium_url}}"
+	                                   oninput="window.CaseArchive.updateParam(${step.id}, 'appium_url', this.value)">
+                                <button class="btn btn-outline btn-xs" onclick="window.CaseArchive.updateParam(${step.id}, 'appium_url', '{{mobile.appium_url}}'); window.CaseArchive.openAppiumSessionConfig(State.composedSteps.find(s=>s.id===${step.id}))">Use Placeholder</button>
+	                        </div>
+	                    </div>`}
+                </div>
+                <div style="margin-top: 24px; display: flex; justify-content: flex-end;">
+                    <button class="btn btn-blue" onclick="UI.closeModal(); window.CaseArchive.renderComposedCanvas();">Done</button>
+                </div>
+            </div>
+        `;
+        UI.modal(content);
+        lucide.createIcons({ props: { query: '.step-config-panel' } });
+
+        if (targetType === 'physical' && !State.availableDevicesLoadedForLego) {
+            this.refreshAppiumDevices(step.id, true);
+        }
+    },
+
+    getAppiumSessionDeviceOptions(platform) {
+        return (State.availableDevices || [])
+            .filter(d => String(d.platform || '').toLowerCase() === platform)
+            .filter(d => d.udid || d.id);
+    },
+
+    updateAppiumSessionParam(id, key, val) {
+        const step = State.composedSteps.find(x => x.id === id);
+        if (!step) return;
+        step.params = step.params || {};
+        step.params[key] = val;
+        if (key === 'target_type') {
+            if (val === 'physical') {
+                delete step.params.appium_url;
+                step.params.udid = '{{mobile.udid}}';
+            }
+            if (val === 'emulator') {
+                delete step.params.udid;
+                step.params.appium_url = '{{mobile.appium_url}}';
+            }
+        }
+        if (key === 'platform') {
+            if (step.params.target_type === 'physical') step.params.udid = '{{mobile.udid}}';
+        }
+        this.openAppiumSessionConfig(step);
+    },
+
+    async refreshAppiumDevices(id, silent = false) {
+        if (!silent) UI.toast('Fetching agent-mobile devices...', 'info', 'lego_fetch_devices');
+        try {
+            const devices = await (await Auth.fetch('/mobile/available-devices')).json();
+            State.availableDevices = devices;
+            State.availableDevicesLoadedForLego = true;
+            if (!silent) UI.toast(`Found ${devices.length} mobile devices`, 'success', 'lego_fetch_devices');
+            const step = State.composedSteps.find(x => x.id === id);
+            if (step && document.querySelector('.step-config-panel')) this.openAppiumSessionConfig(step);
+        } catch (e) {
+            if (!silent) UI.toast('Error loading agent-mobile devices', 'error', 'lego_fetch_devices');
+        }
     },
 
     renderParamsUI(step) {
@@ -3048,8 +3552,8 @@ const CredentialsVault = {
         tbody.innerHTML = creds.map(c => `
             <tr>
                 <td><strong>${c.name}</strong></td>
-                <td><code style="background:var(--background); padding:2px 6px; border-radius:4px">${c.username}</code></td>
-                <td>${c.email_user ? `<div style="font-size:12px; color:var(--text-secondary)">Email: ${c.email_user}</div>` : '<small style="color:var(--text-muted)">No OTP Email</small>'}</td>
+                <td>${c.username ? `<code style="background:var(--background); padding:2px 6px; border-radius:4px">${c.username}</code>` : '<small style="color:var(--text-muted)">No product login</small>'}</td>
+                <td>${c.email_user ? `<div style="font-size:12px; color:var(--text-secondary)">Email: ${c.email_user}</div><div style="font-size:11px; color:var(--text-muted)">POP3: ${c.pop3_server || 'pop.gmail.com'}</div>` : '<small style="color:var(--text-muted)">No OTP Email</small>'}</td>
                 <td><span class="badge badge-blue">${c.group}</span></td>
                 <td style="white-space: nowrap;">
                     <button class="btn btn-blue-outline btn-icon-only" onclick="event.stopPropagation(); window.CredentialsVault.editCredential(${c.id});" title="Edit" style="display: inline-flex;">
@@ -3070,15 +3574,21 @@ const CredentialsVault = {
 
         UI.prompt('Add Group Credential', [
             { id: 'name', label: 'Label Name', type: 'text', placeholder: 'e.g. FortiGate Prod' },
-            { id: 'u', label: 'Product Username', type: 'text', placeholder: 'admin' },
-            { id: 'p', label: 'Product Password', type: 'password', placeholder: 'password' },
+            { id: 'u', label: 'Product Username (Optional)', type: 'text', placeholder: 'admin' },
+            { id: 'p', label: 'Product Password (Optional)', type: 'password', placeholder: 'password' },
             { id: 'email_u', label: 'OTP Email (Optional)', type: 'text', placeholder: 'user@fortinet.com' },
             { id: 'email_p', label: 'OTP Email Password (Optional)', type: 'password', placeholder: 'email password' },
+            { id: 'pop3_server', label: 'POP3 Server', type: 'text', placeholder: 'pop.gmail.com', value: 'pop.gmail.com' },
             { id: 'group_id', label: 'Assign to Group', type: 'select', options: options.map(g => ({ value: g.id, label: g.name })) }
         ], async (vals) => {
-            if (!vals.name || !vals.u || !vals.p || !vals.group_id) return;
+            const hasProduct = vals.u || vals.p;
+            const hasEmail = vals.email_u || vals.email_p;
+            if (!vals.name || !vals.group_id) throw new Error('Name and group are required');
+            if (hasProduct && !(vals.u && vals.p)) throw new Error('Product username and password must be provided together');
+            if (hasEmail && !(vals.email_u && vals.email_p)) throw new Error('OTP email and password must be provided together');
+            if (!hasProduct && !hasEmail) throw new Error('Provide product credentials, OTP email credentials, or both');
             const res = await Auth.fetch('/credentials', { method: 'POST', body: JSON.stringify({
-                name: vals.name, u: vals.u, p: vals.p, email_u: vals.email_u, email_p: vals.email_p, group_id: parseInt(vals.group_id)
+                name: vals.name, u: vals.u, p: vals.p, email_u: vals.email_u, email_p: vals.email_p, pop3_server: vals.pop3_server || 'pop.gmail.com', group_id: parseInt(vals.group_id)
             }) });
             if (res.ok) { UI.toast('Credential Saved', 'success'); this.render(); }
         });
@@ -3097,23 +3607,35 @@ const CredentialsVault = {
 
         UI.prompt('Edit Credential', [
             { id: 'name', label: 'Label Name', type: 'text', placeholder: 'e.g. FortiGate Prod', value: cred.name },
-            { id: 'u', label: 'Product Username', type: 'text', placeholder: 'admin', value: cred.username },
-            { id: 'p', label: 'Product Password (leave blank to keep unchanged)', type: 'password', placeholder: 'password', togglePassword: true, value: cred.password },
+            { id: 'u', label: 'Product Username (Optional)', type: 'text', placeholder: 'admin', value: cred.username || '' },
+            { id: 'p', label: 'Product Password (blank keeps unchanged)', type: 'password', placeholder: 'password', togglePassword: true },
+            { id: 'clear_product', label: 'Clear Product Login', type: 'checkbox', description: 'Remove product username and password from this credential.' },
             { id: 'email_u', label: 'OTP Email (Optional)', type: 'text', placeholder: 'user@fortinet.com', value: cred.email_user || '' },
-            { id: 'email_p', label: 'OTP Email Password (Optional)', type: 'password', placeholder: 'email password', togglePassword: true, value: cred.email_pass || '' },
+            { id: 'email_p', label: 'OTP Email Password (blank keeps unchanged)', type: 'password', placeholder: 'email password', togglePassword: true },
+            { id: 'pop3_server', label: 'POP3 Server', type: 'text', placeholder: 'pop.gmail.com', value: cred.pop3_server || 'pop.gmail.com' },
+            { id: 'clear_email', label: 'Clear OTP Email', type: 'checkbox', description: 'Remove OTP email and password from this credential.' },
             { id: 'group_id', label: 'Assign to Group', type: 'select', options: options.map(g => ({ value: g.id, label: g.name })), value: cred.group_id }
         ], async (vals) => {
-            if (!vals.name || !vals.u || !vals.group_id) return;
+            if (!vals.name || !vals.group_id) throw new Error('Name and group are required');
+            if (!vals.clear_product && (vals.u || vals.p) && !(vals.u && (vals.p || cred.password))) {
+                throw new Error('Product username and password must be provided together');
+            }
+            if (!vals.clear_email && (vals.email_u || vals.email_p) && !(vals.email_u && (vals.email_p || cred.email_pass))) {
+                throw new Error('OTP email and password must be provided together');
+            }
             const body = {
                 name: vals.name,
                 u: vals.u,
-                group_id: parseInt(vals.group_id)
+                group_id: parseInt(vals.group_id),
+                pop3_server: vals.pop3_server || 'pop.gmail.com',
+                clear_product: vals.clear_product,
+                clear_email: vals.clear_email
             };
             // Only include password if changed
             if (vals.p) {
                 body.p = vals.p;
             }
-            if (vals.email_u) body.email_u = vals.email_u;
+            body.email_u = vals.email_u;
             if (vals.email_p) body.email_p = vals.email_p;
 
             const res = await Auth.fetch(`/credentials/${id}`, { method: 'PUT', body: JSON.stringify(body) });
@@ -4076,6 +4598,7 @@ window.ToolManagement = ToolManagement;
 
 // Initialize Navigation on Load
 document.addEventListener('DOMContentLoaded', () => {
+    if (new URLSearchParams(window.location.search).get('share')) return;
     // 1. Expand only the group containing the active tab
     const activeBtn = document.querySelector('.side-btn.active');
     if (activeBtn) {
