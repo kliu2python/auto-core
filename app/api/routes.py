@@ -502,7 +502,7 @@ async def share_task(task_id: str, is_public: bool = Body(..., embed=True), db: 
     return {"status": "success", "is_public": task.is_public}
 
 def _build_share_url(request: Request, token: str) -> str:
-    return str(request.base_url).rstrip("/") + f"/static/index.html?share={token}"
+    return str(request.base_url).rstrip("/") + f"/?share={token}"
 
 def _task_video_url(task_id: str) -> Optional[str]:
     candidates = [
