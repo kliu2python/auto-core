@@ -1,3 +1,4 @@
+import json
 from typing import Optional, List, Dict
 from langgraph.graph import StateGraph, END
 from app.models.schemas import StrategicPlan
@@ -6,7 +7,7 @@ from .base import AgentState
 
 class Planner:
     @staticmethod
-    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", platform: str = "web", platform_config: Optional[str] = None, credentials: Optional[dict] = None, history: Optional[List[Dict[str, str]]] = None, group_id: Optional[int] = None, config_map_id: Optional[int] = None) -> StrategicPlan:
+    async def generate(url: str, goal: str, step_count: str = "5", generation_mode: str = "fuzzy", platform: str = "web", platform_config: Optional[str] = None, credentials: Optional[dict] = None, history: Optional[List[Dict[str, str]]] = None, group_id: Optional[int] = None, config_map_id: Optional[int] = None, domain_context: Optional[Dict] = None, regeneration_instruction: Optional[str] = None) -> StrategicPlan:
         relevant_snippets = ""
         lego_registry = ""
         credentials_info = "None provided."
@@ -92,6 +93,14 @@ class Planner:
             except Exception as e:
                 print(f"RAG Retrieval failed during precise planning: {e}")
 
+        batch_context = ""
+        if domain_context:
+            batch_context = "\n\n# Batch Planner Grounding Context\n"
+            batch_context += "Use this context before relying on general product knowledge. If the context does not support a step, mark it in `assumptions` and lower `confidence`.\n"
+            batch_context += json.dumps(domain_context, indent=2, ensure_ascii=False)
+        if regeneration_instruction:
+            batch_context += f"\n\n# Regeneration Instruction\n{regeneration_instruction}\n"
+
         prompt = load_prompt("planner.md")\
             .replace("{project_name}", project_name)\
             .replace("{goal}", goal)\
@@ -100,10 +109,11 @@ class Planner:
             .replace("{relevant_snippets}", relevant_snippets)\
             .replace("{lego_registry}", lego_registry)\
             .replace("{credentials_info}", credentials_info)\
-            .replace("{config_map_info}", config_map_info)
+            .replace("{config_map_info}", config_map_info)\
+            + batch_context
         
         messages = [
-            {"role": "system", "content": "You are a Senior QA Automation Architect. Help the user build a test case by selecting appropriate lego blocks or defining dynamic steps. Response MUST strictly follow the requested JSON format."},
+            {"role": "system", "content": "You are a Senior QA Automation Architect. Help the user build a test case by selecting appropriate lego blocks or defining dynamic steps. Ground every step in supplied product docs, config maps, similar cases, or registered blocks when available. Response MUST strictly follow the requested JSON format."},
         ]
         if history:
             messages.extend(history)

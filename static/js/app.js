@@ -25,6 +25,17 @@ let State = {
     kbQuery: '',
     // Lego & 2.0 State
     registry: [], // List of available blocks
+    batchTargets: [],
+    batchDrafts: [],
+    batchSavedCases: [],
+    batchSelectedDraftIds: new Set(),
+    batchSelectedCaseIds: new Set(),
+    batchGenerationSession: null,
+    batchGenerationStatus: null,
+    batchPoller: null,
+    batchRunMobileConfig: null,
+    batchRunDevices: [],
+    batchRunApps: [],
     browserTab: 'test', // 'test', 'tool', 'cred'
     credentials: [],
     activeSkills: [], // Non-linear tools (UIUX, OTP, etc)
@@ -367,8 +378,8 @@ const UI = {
     renderDashboardBase() {
         const h = document.getElementById('mission-header'), b = document.getElementById('mission-body'), f = document.getElementById('mission-footer');
         if (!h || !b || !f || h.innerHTML !== "") return;
-        h.innerHTML = `<div class="table-header-row"><div class="header-title-box"><i data-lucide="list"></i><h2>Mission Control</h2></div><div class="search-wrapper"><input type="text" id="taskSearch" placeholder="Search mission..." value="${State.searchQuery}"></div><div class="filter-controls"><select id="statusFilter"><option value="all">All</option><option value="planning">Planning</option><option value="ready">Ready</option><option value="running">Running</option><option value="recovering">Recovering</option><option value="completed">Completed</option><option value="achieved">Succeed</option><option value="failed">Failed</option></select></div><button class="btn btn-blue btn-header" onclick="State.stage=1; State.taskId=''; MissionView.render()"><i data-lucide="plus"></i> New</button></div>`;
-        b.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>Mission</th><th style="width:100px">Group</th><th style="width:100px">Creator</th><th style="width:100px">Started</th><th style="width:100px">Finished</th><th style="width:120px">Status</th><th style="width:180px">Actions</th></tr></thead><tbody id="task-table-body"><tr><td colspan="7" style="text-align:center; padding:40px; color:var(--text-muted)">Loading missions...</td></tr></tbody></table></div>`;
+        h.innerHTML = `<div class="table-header-row"><div class="header-title-box"><i data-lucide="list"></i><h2>Mission Control</h2></div><div class="search-wrapper"><input type="text" id="taskSearch" placeholder="Search mission..." value="${State.searchQuery}"></div><div class="filter-controls"><select id="statusFilter"><option value="all">All</option><option value="planning">Planning</option><option value="ready">Ready</option><option value="running">Running</option><option value="recovering">Recovering</option><option value="completed">Completed</option><option value="achieved">Succeed</option><option value="failed">Failed</option><option value="stopped">Stopped</option></select></div><button class="btn btn-blue btn-header" onclick="State.stage=1; State.taskId=''; MissionView.render()"><i data-lucide="plus"></i> New</button></div>`;
+        b.innerHTML = `<div class="card" style="padding:0; overflow:hidden"><table><thead><tr><th>Mission</th><th style="width:100px">Group</th><th style="width:100px">Creator</th><th style="width:100px">Started</th><th style="width:100px">Finished</th><th style="width:120px">Status</th><th style="width:220px">Actions</th></tr></thead><tbody id="task-table-body"><tr><td colspan="7" style="text-align:center; padding:40px; color:var(--text-muted)">Loading missions...</td></tr></tbody></table></div>`;
         f.innerHTML = `<div class="pagination" id="task-pagination"></div>`;
         document.getElementById('taskSearch').oninput = (e) => { State.searchQuery = e.target.value; State.currentPage = 1; this.renderTable(); };
         document.getElementById('statusFilter').onchange = (e) => { State.statusFilter = e.target.value; State.currentPage = 1; this.renderTable(); };
@@ -438,7 +449,8 @@ const UI = {
                 'pending': '#475569',      // gray
                 'planning': '#2563eb',     // blue
                 'running': '#0284c7',      // light blue
-                'recovering': '#d97706'    // amber
+                'recovering': '#d97706',   // amber
+                'stopped': '#64748b'       // slate
             };
             return colors[status] || '#475569';
         };
@@ -450,9 +462,9 @@ const UI = {
             <td style="font-size:13px">${fmtPST(t.started_at)}</td>
             <td style="font-size:13px">${fmtPST(t.finished_at)}</td>
             <td>
-                <span class="badge" style="background:${getStatusColor(t.status)}20; color:${getStatusColor(t.status)}; font-weight:600; font-size:13px; text-transform:capitalize">${t.status === 'achieved' ? 'Succeed' : (t.status === 'failed' ? 'Failed' : t.status)}</span>
+                <span class="badge" style="background:${getStatusColor(t.status)}20; color:${getStatusColor(t.status)}; font-weight:600; font-size:13px; text-transform:capitalize">${t.status === 'achieved' ? 'Succeed' : (t.status === 'failed' ? 'Failed' : (t.status === 'stopped' ? 'Stopped' : t.status))}</span>
             </td>
-            <td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Open" onclick="MissionLogic.openTask('${t.id}')"><i data-lucide="external-link"></i></button>${(t.is_mine || State.role === 'admin') ? `<button class="btn btn-outline btn-icon-only" style="${t.is_public ? 'color:var(--primary); border-color:var(--primary); background:rgba(0,112,243,0.1)' : ''}" title="${t.is_public ? 'Unshare' : 'Share with Group'}" onclick="MissionLogic.shareTask('${t.id}', ${!t.is_public})"><i data-lucide="${t.is_public ? 'users-2' : 'share-2'}"></i></button><button class="btn btn-outline btn-icon-only" title="Copy Public Link" onclick="MissionLogic.createShareLink('${t.id}')"><i data-lucide="link"></i></button>` : ''}${['ready','failed','planning'].includes(t.status) ? `<button class="btn btn-outline btn-icon-only" title="Regenerate" onclick="MissionLogic.replanTask('${t.id}')"><i data-lucide="rotate-cw"></i></button>` : ''}<button class="btn btn-red-outline btn-icon-only" title="Delete" onclick="MissionLogic.deleteTask('${t.id}')"><i data-lucide="trash-2"></i></button></div></td>
+            <td><div style="display:flex; gap:8px"><button class="btn btn-outline btn-icon-only" title="Open" onclick="MissionLogic.openTask('${t.id}')"><i data-lucide="external-link"></i></button>${(t.is_mine || State.role === 'admin') ? `<button class="btn btn-outline btn-icon-only" style="${t.is_public ? 'color:var(--primary); border-color:var(--primary); background:rgba(0,112,243,0.1)' : ''}" title="${t.is_public ? 'Unshare' : 'Share with Group'}" onclick="MissionLogic.shareTask('${t.id}', ${!t.is_public})"><i data-lucide="${t.is_public ? 'users-2' : 'share-2'}"></i></button><button class="btn btn-outline btn-icon-only" title="Copy Public Link" onclick="MissionLogic.createShareLink('${t.id}')"><i data-lucide="link"></i></button>` : ''}${['running','recovering'].includes(t.status) && (t.is_mine || State.role === 'admin') ? `<button class="btn btn-red-outline btn-icon-only" title="Stop Mission" onclick="MissionLogic.stopTask('${t.id}')"><i data-lucide="square"></i></button>` : ''}${['ready','failed','planning','stopped'].includes(t.status) ? `<button class="btn btn-outline btn-icon-only" title="Regenerate" onclick="MissionLogic.replanTask('${t.id}')"><i data-lucide="rotate-cw"></i></button>` : ''}<button class="btn btn-red-outline btn-icon-only" title="Delete" onclick="MissionLogic.deleteTask('${t.id}')"><i data-lucide="trash-2"></i></button></div></td>
         </tr>`).join('');
         
         UI.renderPagination('task-pagination', State.currentPage, totalPages, (p) => {
@@ -717,7 +729,10 @@ const UI = {
                 reg.innerHTML = `
                     <div class="execution-container">
                         <div class="execution-logger">
-                            <div class="logger-header">EXECUTION LOGS</div>
+                            <div class="logger-header" style="display:flex; align-items:center; justify-content:space-between; gap:12px">
+                                <span>EXECUTION LOGS</span>
+                                <button class="btn btn-red-outline btn-sm" onclick="MissionLogic.stopTask('${State.taskId}')"><i data-lucide="square"></i> Stop</button>
+                            </div>
                             <div id="ws-logs" class="log-scroll">${logsHtml}</div>
                         </div>
                         <div class="execution-viewer">
@@ -1404,10 +1419,10 @@ const MissionLogic = {
         State.taskStatus = t.status;
         State.executionState = t.execution_state || null;
         State.taskUrl = t.url; State.taskGoal = t.goal; State.taskVideoUrl = t.video_url || '';
-        State.stage = t.status === 'planning' ? 2 : (['running', 'recovering'].includes(t.status) ? 3 : (['completed', 'achieved', 'failed'].includes(t.status) ? 4 : 2));
+        State.stage = t.status === 'planning' ? 2 : (['running', 'recovering'].includes(t.status) ? 3 : (['completed', 'achieved', 'failed', 'stopped'].includes(t.status) ? 4 : 2));
         
         // Load report history for any task that has started
-        if (['running', 'recovering', 'completed', 'achieved', 'failed'].includes(t.status)) {
+        if (['running', 'recovering', 'completed', 'achieved', 'failed', 'stopped'].includes(t.status)) {
             const report = await (await Auth.fetch(`/tasks/${tid}/report`)).json();
             State.history = report.history || [];
             State.timeline = report.timeline || [];
@@ -1452,6 +1467,21 @@ const MissionLogic = {
             if (res.ok) { UI.toast('Deleted', 'success'); MissionView.loadDashboardData(); }
         });
     },
+    async stopTask(tid) {
+        UI.confirm(`Stop running mission?`, async () => {
+            const res = await Auth.fetch(`/tasks/${tid}/stop`, { method: 'POST' });
+            if (res.ok) {
+                UI.toast('Mission stopped', 'success');
+                if (State.taskId === tid) {
+                    State.taskStatus = 'stopped';
+                    State.stage = 4;
+                    MissionView.render();
+                } else {
+                    MissionView.loadDashboardData();
+                }
+            }
+        });
+    },
     async shareTask(tid, isPublic) {
         const res = await Auth.fetch(`/tasks/${tid}/share`, { 
             method: 'PUT', 
@@ -1492,9 +1522,9 @@ const MissionLogic = {
         if (Array.isArray(plan)) plan = { steps: plan };
         else if (plan && !plan.steps) plan = { steps: [] };
         State.plan = plan;
-        State.stage = t.status === 'planning' ? 2 : (['running', 'recovering'].includes(t.status) ? 3 : (['completed', 'achieved', 'failed'].includes(t.status) ? 4 : 2));
+        State.stage = t.status === 'planning' ? 2 : (['running', 'recovering'].includes(t.status) ? 3 : (['completed', 'achieved', 'failed', 'stopped'].includes(t.status) ? 4 : 2));
 
-        if (['running', 'recovering', 'completed', 'achieved', 'failed'].includes(t.status)) {
+        if (['running', 'recovering', 'completed', 'achieved', 'failed', 'stopped'].includes(t.status)) {
             const reportRes = await fetch(`/public/tasks/${shareToken}/report`);
             const report = await reportRes.json();
             if (!reportRes.ok) throw new Error(report.detail || 'Shared mission report not found');
@@ -1677,7 +1707,7 @@ const MissionLogic = {
                 });
                 if (res.ok) {
                     UI.toast('Case archived successfully', 'success');
-                    document.querySelector('.side-btn[data-tab="tab-cases"]').click();
+                    document.querySelector('.side-btn[data-tab="tab-test-cases"]').click();
                 } else {
                     const d = await res.json();
                     UI.toast(d.detail || 'Failed to archive case', 'error');
@@ -1841,6 +1871,13 @@ const MissionLogic = {
                 State.stage = 4;
                 MissionView.render();
             }
+            if(d.status === 'stopped') {
+                State.taskVideoUrl = d.video_url || State.taskVideoUrl || '';
+                State.taskStatus = 'stopped';
+                State.failureReason = d.error || State.failureReason;
+                State.stage = 4;
+                MissionView.render();
+            }
         };
     }
 };
@@ -1848,9 +1885,11 @@ const MissionLogic = {
 const Onboarding = {
     steps: [
         { selector: '.sidebar-brand', title: 'AUTO CORE', content: 'AUTO CORE is the shared workspace for building, running, and reviewing reusable automation. The left menu is grouped by workflow: author tests, run tests, manage resources, and configure settings.' },
-        { selector: '.nav-group:nth-child(1) .nav-parent', title: 'Test Cases', content: 'Use this group when you are creating or maintaining automation. It contains the Automation Library and the AI Generator.' },
-        { selector: '.side-btn[data-tab="tab-cases"]', title: 'Automation Library', content: 'Open saved test cases and Craft Space. Craft Space is where reusable Lego blocks, credentials, and tools are assembled into stable test flows.' },
-        { selector: '.side-btn[data-tab="tab-task"]', title: 'Generator', content: 'Generate a mission from a goal, project, credentials, ConfigMap, and target environment. The planner prefers verified Lego blocks and falls back to dynamic exploration only when needed.' },
+        { selector: '.nav-group:nth-child(1) .nav-parent', title: 'Tests', content: 'Use this group when you are creating, planning, composing, or generating automation.' },
+        { selector: '.side-btn[data-tab="tab-test-cases"]', title: 'Test Cases', content: 'Open saved test cases for editing, running, reports, and maintenance.' },
+        { selector: '.side-btn[data-tab="tab-batch-planner"]', title: 'Batch Planner', content: 'Upload test ideas, generate planner targets, review the steps, approve them, and dispatch them as a batch.' },
+        { selector: '.side-btn[data-tab="tab-craft-space"]', title: 'Craft Space', content: 'Assemble reusable Lego blocks, credentials, and tools into stable test flows.' },
+        { selector: '.side-btn[data-tab="tab-task"]', title: 'AI Assist', content: 'Generate a mission from a goal, project, credentials, ConfigMap, and target environment. The planner prefers verified Lego blocks and falls back to dynamic exploration only when needed.' },
         { selector: '.nav-group:nth-child(2) .nav-parent', title: 'Runners', content: 'Use this group after a test case exists. Run Test launches saved cases against a selected web or mobile environment; Test Runs tracks execution history.' },
         { selector: '.side-btn[data-tab="tab-runners"]', title: 'Run Test', content: 'Pick a project, choose web or mobile, bind runtime variables like device/Appium settings, select a saved case, and dispatch it.' },
         { selector: '.side-btn[data-tab="tab-test-runs"]', title: 'Test Runs', content: 'Review test-case executions, filter by project, open run details, and jump to generated Allure reports when available.' },
@@ -1865,10 +1904,10 @@ const Onboarding = {
     ],
     tabTours: {
         'tab-task': [
-            { selector: '.header-title-box', title: 'Generator Dashboard', content: 'Generator is for AI-authored missions. Start here when you want the system to plan from a natural-language goal.' },
+            { selector: '.header-title-box', title: 'AI Assist Dashboard', content: 'AI Assist is for AI-authored missions. Start here when you want the system to plan from a natural-language goal.' },
             { selector: '.btn-header', title: 'New Mission', content: 'Create a mission draft. You will choose project context, credentials, platform, target, generation mode, and UI/UX analysis settings before launch.' },
             { selector: '#taskSearch', title: 'Search Missions', content: 'Find previous missions by goal or identifier. This is useful when comparing regenerated plans or debugging a failed flow.' },
-            { selector: '#statusFilter', title: 'Status Filter', content: 'Filter planning, running, recovering, completed, achieved, and failed missions.' },
+            { selector: '#statusFilter', title: 'Status Filter', content: 'Filter planning, running, recovering, completed, achieved, failed, and stopped missions.' },
             { selector: '#task-table-body', title: 'Mission List', content: 'Open mission details, share links, regenerate plans, or inspect completed reports and source output.' }
         ],
         'tab-mission-config': [
@@ -1889,10 +1928,9 @@ const Onboarding = {
             { selector: '.btn-header', title: 'Add Credential', content: 'Create product login credentials, OTP-only mailbox credentials, or a combined entry. Product username/password are optional when only OTP activation mail is needed.' },
             { selector: '#cred-table-container', title: 'Credential Vault', content: 'Manage product logins, OTP email passwords, and POP3 server values. The default POP3 server is pop.gmail.com and can be changed per credential.' }
         ],
-        'tab-cases': [
-            { selector: '#tab-cases .header-nav-tabs', title: 'Library Views', content: 'Test Cases lists saved reusable cases. Craft Space opens the block-based editor for composing and saving Lego workflows.' },
+        'tab-test-cases': [
             { selector: '#case-search', title: 'Search Cases', content: 'Find saved cases by name, goal, project, or tags before editing or running them.' },
-            { selector: '#library-main-content', title: 'Saved Cases', content: 'Open case details, preview generated source, disable outdated cases, or move into Craft Space to create new ones.' }
+            { selector: '#tab-test-cases .library-table', title: 'Saved Cases', content: 'Open case details, preview generated source, disable outdated cases, or move into Craft Space to create new ones.' }
         ],
         'tab-craft': [
             { selector: '.browser-tabs', title: 'Pick Source', content: 'Use Test to pick saved cases and verified Lego actions, Tool to add agentic helpers such as OTP/UI analysis, and Cred to bind vault entries.' },
@@ -1902,7 +1940,7 @@ const Onboarding = {
             { selector: '.step-btn', title: 'Configure Step', content: 'Use the edit button on a step to set parameters, bind credentials, or use placeholders like runner-selected mobile device values.' },
             { selector: '#flow-overview', title: 'Execution Map', content: 'This summarizes the final flow so you can review order and dependencies before saving.' },
             { selector: '.ai-builder-panel', title: 'AI Tool', content: 'Describe the flow you want and let AI Test Builder assemble candidate steps using available blocks and project context.' },
-            { selector: '.assembly-actions', title: 'Save Case', content: 'Preview source, clear the draft, or save the assembled flow back to the Automation Library.' }
+            { selector: '.assembly-actions', title: 'Save Case', content: 'Preview source, clear the draft, or save the assembled flow back to Test Cases.' }
         ],
         'tab-runners': [
             { selector: '.header-title-box', title: 'Run Test', content: 'Run Test executes saved cases against a selected environment. Use it when the test design is already in the library.' },
@@ -2274,13 +2312,16 @@ window.onload = () => { Auth.init(); };
 document.querySelectorAll('.side-btn').forEach(btn => {
     btn.onclick = () => {
         const t = btn.dataset.tab; MissionView.stopTimer();
+        if (t !== 'tab-batch-planner' && window.CaseArchive) CaseArchive.stopBatchPolling();
         document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
         document.querySelectorAll('.side-btn').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
         const target = (t === 'tab-task') ? document.getElementById('mission-viewport') : document.getElementById(t);
         if (target) target.classList.add('active');
         if (t === 'tab-task') { Generator.load(); Onboarding.startTabTour('tab-task'); }
-        else if (t === 'tab-cases') { CaseArchive.load(); setTimeout(() => Onboarding.startTabTour('tab-cases'), 500); }
+        else if (t === 'tab-test-cases') { CaseArchive.view = 'missions'; CaseArchive.load(); setTimeout(() => Onboarding.startTabTour('tab-test-cases'), 500); }
+        else if (t === 'tab-batch-planner') { CaseArchive.view = 'batch'; CaseArchive.load(); }
+        else if (t === 'tab-craft-space') { CaseArchive.view = 'legos'; CaseArchive.load(); setTimeout(() => Onboarding.startTabTour('tab-craft'), 500); }
 
         else if (t === 'tab-knowledge') { ConfigMap.load(); setTimeout(() => Onboarding.startTabTour('tab-knowledge'), 500); }
         else if (t === 'tab-credentials') { CredentialsVault.load(); setTimeout(() => Onboarding.startTabTour('tab-credentials'), 500); }
@@ -2307,10 +2348,18 @@ const CaseArchive = {
     view: 'missions',
     page: 1,
     pageSize: 8,
-    filters: { search: '', project: '', tag: '' },
+    filters: { search: '', project: '', tag: '', status: '', reviewer: '' },
+    batchFiltersOpen: false,
+
+    containerIdForView(view = this.view) {
+        if (view === 'batch') return 'tab-batch-planner';
+        if (view === 'legos') return 'tab-craft-space';
+        return 'tab-test-cases';
+    },
 
     async load() {
         window.CaseArchive = CaseArchive;
+        const requestedView = this.view;
         // Restore state from localStorage
         const savedState = localStorage.getItem('caseArchive_filters');
         if (savedState) {
@@ -2322,45 +2371,35 @@ const CaseArchive = {
                     this.filters = {
                         search: parsed.filters?.search || '',
                         project: parsed.filters?.project || '',
-                        tag: parsed.filters?.tag || ''
+                        tag: parsed.filters?.tag || '',
+                        status: parsed.filters?.status || '',
+                        reviewer: parsed.filters?.reviewer || ''
                     };
-                    this.view = parsed.view || 'missions';
+                    this.view = ['missions', 'batch', 'legos'].includes(requestedView) ? requestedView : (parsed.view || 'missions');
                     this.page = parsed.page || 1;
                 } else {
                     // Old flat structure - for backward compatibility
                     this.filters = {
                         search: parsed?.search || '',
                         project: parsed?.project || '',
-                        tag: parsed?.tag || ''
+                        tag: parsed?.tag || '',
+                        status: parsed?.status || '',
+                        reviewer: parsed?.reviewer || ''
                     };
-                    this.view = parsed?.view || 'missions';
+                    this.view = ['missions', 'batch', 'legos'].includes(requestedView) ? requestedView : (parsed?.view || 'missions');
                     this.page = parsed?.page || 1;
                 }
             } catch(e) {
                 console.warn('Failed to parse saved state, using defaults:', e);
                 localStorage.removeItem('caseArchive_filters');
-                this.filters = { search: '', project: '', tag: '' };
-                this.view = 'missions';
+                this.filters = { search: '', project: '', tag: '', status: '', reviewer: '' };
+                this.view = ['missions', 'batch', 'legos'].includes(requestedView) ? requestedView : 'missions';
                 this.page = 1;
             }
         } else {
-            this.view = 'missions';
+            this.view = ['missions', 'batch', 'legos'].includes(requestedView) ? requestedView : 'missions';
             this.page = 1;
         }
-        const c = document.getElementById('tab-cases');
-        c.innerHTML = `
-            <div class="table-header-row">
-                <div class="header-title-box"><i data-lucide="library"></i><h2>Library Management</h2></div>
-                <div class="header-nav-tabs" style="margin-left: 40px; display: flex; gap: 20px;">
-                    <button class="tab-link ${this.view === 'missions' ? 'active' : ''}" onclick="CaseArchive.switchView('missions')">Test Cases</button>
-                    <button class="tab-link ${this.view === 'legos' ? 'active' : ''}" onclick="CaseArchive.switchView('legos')">Craft Space</button>
-                </div>
-                <div class="header-actions" style="margin-left: auto; display: flex; align-items: center; gap: 12px;">
-                    <span style="font-size: 12px; font-weight: 700; color: var(--text-secondary)">PROJECT:</span>
-                    <select id="global-filter-project" class="btn-outline btn-sm" style="min-width: 160px;" onchange="CaseArchive.setFilter('project', this.value)"></select>
-                </div>
-            </div>
-            <div id="library-main-content"></div>`;
 
         await this.list();
         this.render();
@@ -2368,27 +2407,24 @@ const CaseArchive = {
     async switchView(v) {
         this.view = v;
         this.page = 1;
-        // Save state to localStorage
-        const stateToSave = {
-            filters: { ...this.filters },
-            view: this.view,
-            page: this.page
-        };
-        localStorage.setItem('caseArchive_filters', JSON.stringify(stateToSave));
-        // Update tab styling immediately
-        document.querySelectorAll('.header-nav-tabs .tab-link').forEach(btn => {
-            const isTarget = (v === 'missions' && btn.innerText.includes('Test Cases')) ||
-                             (v === 'legos' && btn.innerText.includes('Craft Space'));
-            btn.classList.toggle('active', isTarget);
-        });
-        await this.list();
-        this.render();
-        if (v === 'legos') {
-            setTimeout(() => Onboarding.startTabTour('tab-craft'), 500);
+        if (v !== 'batch') this.stopBatchPolling();
+        this.saveArchiveState();
+        const tabId = this.containerIdForView(v);
+        const btn = document.querySelector(`.side-btn[data-tab="${tabId}"]`);
+        if (btn) btn.click();
+        else {
+            await this.list();
+            this.render();
         }
     },
     async list() {
         try {
+            if (this.view === 'batch') {
+                const targetsRes = await Auth.fetch('/test-cases/batch/targets');
+                State.batchTargets = await targetsRes.json();
+                await this.loadFilterOptions();
+                return;
+            }
             const endpoint = this.view === 'missions' ? '/cases' : '/lego/registry';
             const res = await Auth.fetch(endpoint);
             const data = await res.json();
@@ -2402,9 +2438,10 @@ const CaseArchive = {
         }
     },
     render() {
-        const container = document.getElementById('library-main-content');
+        const container = document.getElementById(this.containerIdForView());
         if (!container) return;
         if (this.view === 'missions') this.renderTestCasesTable(container);
+        else if (this.view === 'batch') this.renderBatchPlanner(container);
         else this.renderCraftSpace(container);
     },
 
@@ -2454,6 +2491,7 @@ const CaseArchive = {
                 <div class="filter-bar">
                     <div class="filter-group">
                         <input type="text" id="case-search" placeholder="Search name..." class="btn-outline btn-sm" value="${this.filters.search}">
+                        <select data-project-filter class="btn-outline btn-sm" style="min-width:160px" onchange="CaseArchive.setFilter('project', this.value)"></select>
                     </div>
                     <div id="case-pagination" style="margin-left:auto"></div>
                 </div>
@@ -2507,7 +2545,797 @@ const CaseArchive = {
             }, total);
         }
         this.loadFilterOptions();
-        lucide.createIcons({ props: { query: '#library-main-content' } });
+        lucide.createIcons({ props: { query: `#${container.id}` } });
+    },
+
+    renderBatchPlanner(container) {
+        const rows = State.batchTargets || [];
+        const analyzingCount = rows.filter(t => t.status === 'New' && !(t.test_steps || []).length && !t.failure_reason).length;
+        const filtered = rows.filter(t => {
+            const search = (this.filters.search || '').toLowerCase();
+            const matchSearch = !search || [t.title, t.content, t.project, t.reviewer, t.status].some(v => String(v || '').toLowerCase().includes(search));
+            const matchProject = !this.filters.project || t.project === this.filters.project;
+            const matchStatus = !this.filters.status || t.status === this.filters.status;
+            const reviewerValue = t.reviewer || '';
+            const matchReviewer = !this.filters.reviewer || reviewerValue === this.filters.reviewer;
+            return matchSearch && matchProject && matchStatus && matchReviewer;
+        });
+        const total = filtered.length;
+        const totalPages = Math.ceil(total / this.pageSize) || 1;
+        if (this.page > totalPages) this.page = totalPages;
+        const start = (this.page - 1) * this.pageSize;
+        const pageData = filtered.slice(start, start + this.pageSize);
+        const selectedCount = State.batchSelectedCaseIds.size;
+        const pageIds = pageData.map(t => t.id);
+        const allPageSelected = pageIds.length > 0 && pageIds.every(id => State.batchSelectedCaseIds.has(id));
+        const somePageSelected = pageIds.some(id => State.batchSelectedCaseIds.has(id));
+        const statusOptions = ['', 'New', 'Pending', 'Approved', 'Denied'].map(status =>
+            `<option value="${status}" ${this.filters.status === status ? 'selected' : ''}>${status || 'All Statuses'}</option>`
+        ).join('');
+        const reviewers = Array.from(new Set(rows.map(t => t.reviewer || '').filter(Boolean))).sort();
+        const reviewerOptions = '<option value="">All Reviewers</option>' + reviewers.map(reviewer =>
+            `<option value="${UI.escapeHTML(reviewer)}" ${this.filters.reviewer === reviewer ? 'selected' : ''}>${UI.escapeHTML(reviewer)}</option>`
+        ).join('');
+        const statusColor = (status) => ({
+            New: '#2563eb',
+            Pending: '#d97706',
+            Approved: '#059669',
+            Denied: '#dc2626'
+        }[status] || '#475569');
+        const stepStatus = (steps) => {
+            if (!steps || !steps.length) return '<span style="color:var(--text-muted); display:inline-flex; align-items:center; gap:6px"><span class="spinner" style="width:12px; height:12px; border-width:2px"></span>AI analyzing...</span>';
+            return `<span class="badge" style="background:#ecfdf5; color:#047857">${steps.length} steps</span>`;
+        };
+        const tableRows = pageData.length ? pageData.map(t => `
+            <tr>
+                <td style="width:36px"><input class="batch-row-select" type="checkbox" ${State.batchSelectedCaseIds.has(t.id) ? 'checked' : ''} onchange="CaseArchive.toggleBatchCase(${t.id}, this.checked)"></td>
+                <td style="max-width:220px"><div class="table-truncate"><strong>${UI.escapeHTML(t.title || '')}</strong></div>${t.failure_reason ? `<div style="font-size:11px; color:var(--danger); margin-top:4px">${UI.escapeHTML(t.failure_reason)}</div>` : ''}</td>
+                <td><div class="table-truncate" title="${UI.escapeHTML(t.content || '')}">${UI.escapeHTML(t.content || '')}</div></td>
+                <td style="width:110px">${stepStatus(t.test_steps || [])}</td>
+                <td style="width:110px"><span class="badge badge-blue">${UI.escapeHTML(t.project || '')}</span></td>
+                <td style="width:110px">${UI.escapeHTML(t.reviewer || '-')}</td>
+                <td style="width:100px"><span class="badge" style="background:${statusColor(t.status)}20; color:${statusColor(t.status)}">${UI.escapeHTML(t.status)}</span></td>
+                <td style="width:92px"><div style="display:flex; gap:6px">
+                    <button class="btn btn-outline btn-xs" onclick="CaseArchive.reviewBatchTarget(${t.id})" title="Review"><i data-lucide="clipboard-check"></i></button>
+                    <button class="btn btn-outline btn-xs" onclick="CaseArchive.refreshBatchTarget(${t.id})" title="Regenerate"><i data-lucide="refresh-cw"></i></button>
+                </div></td>
+            </tr>`).join('') : '<tr><td colspan="8" style="text-align:center; padding:40px; color:var(--text-muted)">No batch targets yet.</td></tr>';
+
+        container.innerHTML = `
+            <div class="filter-bar">
+                <div class="filter-group">
+                    <input type="text" id="batch-search" placeholder="Search batch targets..." class="btn-outline btn-sm" value="${UI.escapeHTML(this.filters.search || '')}">
+                    <select data-project-filter class="btn-outline btn-sm" style="min-width:160px" onchange="CaseArchive.setFilter('project', this.value)"></select>
+                </div>
+                <button class="btn btn-blue btn-sm" onclick="CaseArchive.openBatchNewModal()"><i data-lucide="plus"></i> New</button>
+                <button class="btn btn-outline btn-sm" onclick="CaseArchive.toggleBatchFilters()"><i data-lucide="filter"></i> Filters</button>
+                <button class="btn btn-outline btn-sm" onclick="CaseArchive.refreshBatchTargets()"><i data-lucide="refresh-cw"></i> Refresh</button>
+                <button id="batch-run-selected" class="btn btn-outline btn-sm" onclick="CaseArchive.executeSelectedBatchCases()" ${selectedCount ? '' : 'disabled'}><i data-lucide="play"></i> Run Selected</button>
+                <button id="batch-delete-selected" class="btn btn-red-outline btn-sm" onclick="CaseArchive.deleteSelectedBatchTargets()" ${selectedCount ? '' : 'disabled'}><i data-lucide="trash-2"></i> Delete Selected</button>
+                <div id="batch-pagination" style="margin-left:auto"></div>
+            </div>
+            <div id="batch-filter-panel" class="filter-bar" style="${this.batchFiltersOpen ? '' : 'display:none'}; margin-top:-4px">
+                <div class="filter-group">
+                    <select id="batch-status-filter" class="btn-outline btn-sm" onchange="CaseArchive.setFilter('status', this.value)">${statusOptions}</select>
+                    <select id="batch-reviewer-filter" class="btn-outline btn-sm" onchange="CaseArchive.setFilter('reviewer', this.value)">${reviewerOptions}</select>
+                    <button class="btn btn-outline btn-sm" onclick="CaseArchive.clearBatchFilters()">Reset</button>
+                </div>
+            </div>
+            ${analyzingCount ? `<div style="display:flex; align-items:center; gap:8px; padding:10px 12px; margin-bottom:12px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; border-radius:8px; font-size:13px; font-weight:600"><span class="spinner" style="width:14px; height:14px; border-width:2px"></span>AI is generating strategy for ${analyzingCount} batch target${analyzingCount > 1 ? 's' : ''}.</div>` : ''}
+            <div class="card" style="padding:0; overflow:hidden">
+                <table class="library-table">
+                    <thead><tr><th style="width:36px"><input id="batch-select-page" type="checkbox" ${allPageSelected ? 'checked' : ''} onchange="CaseArchive.toggleBatchPageSelection(${JSON.stringify(pageIds)}, this.checked)"></th><th>Title</th><th>Content</th><th style="width:110px">Test Steps</th><th style="width:110px">Project</th><th style="width:110px">Reviewer</th><th style="width:100px">Status</th><th style="width:92px">Actions</th></tr></thead>
+                    <tbody>${tableRows}</tbody>
+                </table>
+            </div>`;
+        UI.renderPagination('batch-pagination', this.page, totalPages, (p) => {
+            this.page = p;
+            this.renderBatchPlanner(container);
+        }, this.pageSize, (s) => {
+            this.pageSize = s;
+            this.page = 1;
+            this.renderBatchPlanner(container);
+        }, total);
+        const searchInput = document.getElementById('batch-search');
+        if (searchInput) searchInput.oninput = e => {
+            this.filters.search = e.target.value;
+            this.page = 1;
+            this.saveArchiveState();
+            this.renderBatchPlanner(container);
+        };
+        const selectPage = document.getElementById('batch-select-page');
+        if (selectPage) selectPage.indeterminate = !allPageSelected && somePageSelected;
+        this.loadFilterOptions();
+        this.updateBatchPolling();
+        lucide.createIcons({ props: { query: `#${container.id}` } });
+    },
+
+    toggleBatchFilters() {
+        this.batchFiltersOpen = !this.batchFiltersOpen;
+        this.render();
+    },
+
+    clearBatchFilters() {
+        this.filters.status = '';
+        this.filters.reviewer = '';
+        this.page = 1;
+        this.saveArchiveState();
+        this.render();
+    },
+
+    hasActiveBatchGeneration() {
+        return (State.batchTargets || []).some(t => t.status === 'New' && !(t.test_steps || []).length && !t.failure_reason);
+    },
+
+    updateBatchPolling() {
+        if (this.view === 'batch' && this.hasActiveBatchGeneration()) this.startBatchPolling();
+        else this.stopBatchPolling();
+    },
+
+    startBatchPolling() {
+        if (State.batchPoller) return;
+        State.batchPoller = setInterval(async () => {
+            if (this.view !== 'batch') {
+                this.stopBatchPolling();
+                return;
+            }
+            await this.list();
+            this.render();
+        }, 3000);
+    },
+
+    stopBatchPolling() {
+        if (State.batchPoller) {
+            clearInterval(State.batchPoller);
+            State.batchPoller = null;
+        }
+    },
+
+    toggleBatchCase(id, checked) {
+        if (checked) State.batchSelectedCaseIds.add(id);
+        else State.batchSelectedCaseIds.delete(id);
+        this.updateBatchToolbarState();
+    },
+
+    toggleBatchPageSelection(ids, checked) {
+        (ids || []).forEach(id => {
+            if (checked) State.batchSelectedCaseIds.add(id);
+            else State.batchSelectedCaseIds.delete(id);
+        });
+        this.render();
+    },
+
+    updateBatchToolbarState() {
+        const hasSelection = State.batchSelectedCaseIds.size > 0;
+        const runBtn = document.getElementById('batch-run-selected');
+        const deleteBtn = document.getElementById('batch-delete-selected');
+        if (runBtn) runBtn.disabled = !hasSelection;
+        if (deleteBtn) deleteBtn.disabled = !hasSelection;
+        const rowChecks = Array.from(document.querySelectorAll('.batch-row-select'));
+        const selectPage = document.getElementById('batch-select-page');
+        if (selectPage && rowChecks.length) {
+            const checkedCount = rowChecks.filter(cb => cb.checked).length;
+            selectPage.checked = checkedCount === rowChecks.length;
+            selectPage.indeterminate = checkedCount > 0 && checkedCount < rowChecks.length;
+        }
+    },
+
+    async refreshBatchTargets() {
+        await this.list();
+        this.render();
+    },
+
+    async openBatchNewModal() {
+        const projects = await (await Auth.fetch('/projects')).json();
+        const projectOptions = projects.map(p => `<option value="${p.id}">${UI.escapeHTML(p.name)}</option>`).join('');
+        UI.modal(`
+            <div style="width:640px">
+                <h3 style="margin-top:0">New Batch Target</h3>
+                <div class="form-group">
+                    <label>Project</label>
+                    <select id="batch-new-project" style="width:100%">${projectOptions}</select>
+                </div>
+                <div class="form-group">
+                    <label>Input Method</label>
+                    <div class="platform-toggle">
+                        <label class="toggle-option">
+                            <input type="radio" name="batchNewMode" value="content" checked onchange="CaseArchive.updateBatchNewMode()">
+                            <span>Manual Content</span>
+                        </label>
+                        <label class="toggle-option">
+                            <input type="radio" name="batchNewMode" value="file" onchange="CaseArchive.updateBatchNewMode()">
+                            <span>Import File</span>
+                        </label>
+                    </div>
+                </div>
+                <div id="batch-new-content-panel" class="form-group">
+                    <label>Test Target Content</label>
+                    <textarea id="batch-new-content" placeholder="Paste one or more test goals. Use one line per target." style="width:100%; min-height:180px"></textarea>
+                </div>
+                <div id="batch-new-file-panel" class="form-group" style="display:none">
+                    <label>Import File</label>
+                    <select id="batch-new-source-type" style="width:100%; margin-bottom:8px">
+                        <option value="oriole" selected>Oriole</option>
+                        <option value="mantis">Mantis</option>
+                        <option value="cs_ticket">CS Ticket</option>
+                        <option value="docs">Docs</option>
+                    </select>
+                    <input id="batch-new-file" type="file" style="width:100%">
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:20px">
+                    <button class="btn btn-outline" onclick="UI.closeModal()">Cancel</button>
+                    <button class="btn btn-blue" onclick="CaseArchive.submitBatchNewModal()"><i data-lucide="plus"></i> Create</button>
+                </div>
+            </div>`);
+        this.updateBatchNewMode();
+        lucide.createIcons({ props: { query: '#active-modal-overlay' } });
+    },
+
+    updateBatchNewMode() {
+        const mode = document.querySelector('input[name="batchNewMode"]:checked')?.value || 'content';
+        const contentPanel = document.getElementById('batch-new-content-panel');
+        const filePanel = document.getElementById('batch-new-file-panel');
+        const contentInput = document.getElementById('batch-new-content');
+        const fileInput = document.getElementById('batch-new-file');
+        const sourceType = document.getElementById('batch-new-source-type');
+        const isContent = mode === 'content';
+        if (contentPanel) contentPanel.style.display = isContent ? 'block' : 'none';
+        if (filePanel) filePanel.style.display = isContent ? 'none' : 'block';
+        if (contentInput) {
+            contentInput.disabled = !isContent;
+            if (!isContent) contentInput.value = '';
+        }
+        if (fileInput) {
+            fileInput.disabled = isContent;
+            if (isContent) fileInput.value = '';
+        }
+        if (sourceType) sourceType.disabled = isContent;
+    },
+
+    async submitBatchNewModal() {
+            const groupId = document.getElementById('batch-new-project')?.value;
+            const mode = document.querySelector('input[name="batchNewMode"]:checked')?.value || 'content';
+            const fileInput = document.getElementById('batch-new-file');
+            const file = mode === 'file' ? fileInput?.files?.[0] : null;
+            const contentLines = mode === 'content'
+                ? String(document.getElementById('batch-new-content')?.value || '').split('\n').map(v => v.trim()).filter(Boolean)
+                : [];
+            if (mode === 'file' && !file) { UI.toast('Choose an import file', 'warning'); return; }
+            if (mode === 'content' && !contentLines.length) { UI.toast('Enter target content', 'warning'); return; }
+
+            if (file) {
+                const formData = new FormData();
+                formData.append('file', file);
+                formData.append('group_id', groupId);
+                formData.append('source_type', document.getElementById('batch-new-source-type')?.value || 'oriole');
+                await Auth.fetch('/test-cases/batch/generate', { method: 'POST', body: formData });
+            } else {
+                for (const line of contentLines) {
+                    await Auth.fetch('/test-cases/batch/targets', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            group_id: parseInt(groupId),
+                            content: line,
+                            source_type: document.getElementById('batch-new-source-type')?.value || 'manual'
+                        })
+                    });
+                }
+            }
+            UI.toast('Batch target job created', 'success');
+            UI.closeModal();
+            await this.list();
+            this.render();
+            this.startBatchPolling();
+    },
+
+    async reviewBatchTarget(id) {
+        const target = (State.batchTargets || []).find(t => t.id === id);
+        if (!target) return;
+        await this.updateBatchStatus(id, 'Pending', false);
+        const fresh = (State.batchTargets || []).find(t => t.id === id) || target;
+        const stepsText = (fresh.test_steps || []).map((s, i) => `${i + 1}. ${s.description || s.goal || ''}`).join('\n');
+        const stepEvidenceHtml = (fresh.test_steps || []).length
+            ? (fresh.test_steps || []).map((s, i) => {
+                const refs = (s.source_refs || []).map(r => `<span class="badge" style="background:#eef2ff; color:#3730a3">${UI.escapeHTML(r)}</span>`).join(' ');
+                const assumptions = (s.assumptions || []).map(a => `<div style="color:#92400e">${UI.escapeHTML(a)}</div>`).join('');
+                const confidence = s.confidence === undefined || s.confidence === null ? '-' : `${Math.round(Number(s.confidence) * 100)}%`;
+                return `<div style="padding:8px 0; border-bottom:1px solid var(--border)">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px">
+                        <div style="font-size:12px; font-weight:800">Step ${i + 1}</div>
+                        <div style="font-size:12px; color:var(--text-secondary)">Confidence: ${UI.escapeHTML(confidence)}</div>
+                    </div>
+                    <div style="font-size:12px; margin-top:5px">${refs || '<span style="color:var(--text-muted)">No source refs</span>'}</div>
+                    ${assumptions ? `<div style="font-size:12px; margin-top:5px">${assumptions}</div>` : ''}
+                </div>`;
+            }).join('')
+            : '<div style="font-size:12px; color:var(--text-muted)">No step evidence available.</div>';
+        const context = fresh.domain_context || {};
+        const contextCount = (context.knowledge_sources || []).length + (context.similar_cases || []).length + (context.registered_blocks || []).length + (context.config_maps || []).length;
+        const renderContextList = (items, formatter) => (items || []).length
+            ? items.map(formatter).join('')
+            : '<div style="font-size:12px; color:var(--text-muted); padding:8px 0">None found.</div>';
+        const knowledgeHtml = renderContextList(context.knowledge_sources, s => `
+            <div style="padding:8px 0; border-bottom:1px solid var(--border)">
+                <div style="font-size:12px; font-weight:700">${UI.escapeHTML(s.ref || s.file || 'Source')}</div>
+                <div style="font-size:12px; color:var(--text-secondary); line-height:1.45; margin-top:3px">${UI.escapeHTML(s.content || '')}</div>
+            </div>`);
+        const casesHtml = renderContextList(context.similar_cases, c => `
+            <div style="padding:7px 0; border-bottom:1px solid var(--border)">
+                <div style="font-size:12px; font-weight:700">${UI.escapeHTML(c.name || c.id || 'Case')}</div>
+                <div style="font-size:12px; color:var(--text-secondary)">${UI.escapeHTML(c.goal || '')}</div>
+            </div>`);
+        const blocksHtml = renderContextList(context.registered_blocks, b => `
+            <div style="padding:7px 0; border-bottom:1px solid var(--border)">
+                <div style="font-size:12px; font-weight:700">${UI.escapeHTML(b.name || '')}</div>
+                <div style="font-size:12px; color:var(--text-secondary)">${UI.escapeHTML([b.type, b.tags].filter(Boolean).join(' | '))}</div>
+            </div>`);
+        const configHtml = renderContextList(context.config_maps, m => `
+            <div style="padding:7px 0; border-bottom:1px solid var(--border)">
+                <div style="font-size:12px; font-weight:700">${UI.escapeHTML(m.name || m.filename || 'ConfigMap')}</div>
+                <div style="font-size:12px; color:var(--text-secondary); line-height:1.45">${UI.escapeHTML(m.content || '')}</div>
+            </div>`);
+        const assumptionsHtml = renderContextList(context.assumptions, a => `
+            <div style="font-size:12px; color:#92400e; padding:4px 0">${UI.escapeHTML(a)}</div>`);
+        const content = `
+            <div style="width:760px; max-height:82vh; display:flex; flex-direction:column">
+                <h3 style="margin-top:0">Review Batch Target</h3>
+                <div class="form-group"><label>Title</label><input id="batch-review-title" value="${UI.escapeHTML(fresh.title || '')}" style="width:100%"></div>
+                <div class="form-group"><label>Content</label><textarea id="batch-review-content" style="width:100%; min-height:90px">${UI.escapeHTML(fresh.content || '')}</textarea></div>
+                <div class="form-group"><label>Test Steps</label><textarea id="batch-review-steps" style="width:100%; min-height:220px">${UI.escapeHTML(stepsText)}</textarea></div>
+                <details style="border:1px solid var(--border); border-radius:8px; padding:10px 12px; margin-bottom:10px">
+                    <summary style="cursor:pointer; font-weight:800; font-size:13px">Step Evidence</summary>
+                    <div style="margin-top:8px; max-height:180px; overflow:auto">${stepEvidenceHtml}</div>
+                </details>
+                <details ${contextCount ? 'open' : ''} style="border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow:auto; max-height:260px">
+                    <summary style="cursor:pointer; font-weight:800; font-size:13px">Grounding Context (${contextCount})</summary>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:10px">
+                        <div><div style="font-size:12px; font-weight:800; color:var(--text-secondary)">Product Docs</div>${knowledgeHtml}</div>
+                        <div><div style="font-size:12px; font-weight:800; color:var(--text-secondary)">Similar Cases</div>${casesHtml}</div>
+                        <div><div style="font-size:12px; font-weight:800; color:var(--text-secondary)">Registered Blocks</div>${blocksHtml}</div>
+                        <div><div style="font-size:12px; font-weight:800; color:var(--text-secondary)">ConfigMaps</div>${configHtml}</div>
+                    </div>
+                    <div style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border)">
+                        <div style="font-size:12px; font-weight:800; color:var(--text-secondary)">Assumptions / Gaps</div>
+                        ${assumptionsHtml}
+                    </div>
+                </details>
+                <div class="form-group" style="margin-top:12px">
+                    <label>Regenerate With</label>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap">
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.refreshBatchTarget(${id}, 'more_docs')">More Docs</button>
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.refreshBatchTarget(${id}, 'similar_cases')">Similar Cases</button>
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.refreshBatchTarget(${id}, 'higher_level')">Higher-Level</button>
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.refreshBatchTarget(${id}, 'execution_ready')">Execution-Ready</button>
+                        <button class="btn btn-outline btn-xs" onclick="CaseArchive.refreshBatchTarget(${id}, 'add_prereqs')">Add Prereqs</button>
+                    </div>
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px">
+                    <button class="btn btn-outline" onclick="UI.closeModal()">Close</button>
+                    <button class="btn btn-red-outline" onclick="CaseArchive.saveBatchReview(${id}, 'Denied')">Deny</button>
+                    <button class="btn btn-blue" onclick="CaseArchive.saveBatchReview(${id}, 'Approved')">Approve</button>
+                </div>
+            </div>`;
+        UI.modal(content);
+    },
+
+    async saveBatchReview(id, status) {
+        const steps = String(document.getElementById('batch-review-steps')?.value || '')
+            .split('\n')
+            .map(v => v.trim().replace(/^\d+[\.)]\s*/, ''))
+            .filter(Boolean)
+            .map((description, idx) => ({ step_number: idx + 1, description, step_type: 'dynamic', is_lego: false }));
+        const payload = {
+            title: document.getElementById('batch-review-title')?.value || '',
+            content: document.getElementById('batch-review-content')?.value || '',
+            test_steps: steps,
+            status
+        };
+        await Auth.fetch(`/test-cases/batch/targets/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        UI.toast(status === 'Approved' ? 'Approved' : 'Denied', 'success');
+        UI.closeModal();
+        await this.list();
+        this.render();
+    },
+
+    async updateBatchStatus(id, status, rerender = true) {
+        await Auth.fetch(`/test-cases/batch/targets/${id}`, { method: 'PUT', body: JSON.stringify({ status }) });
+        await this.list();
+        if (rerender) this.render();
+    },
+
+    async refreshBatchTarget(id, mode = 'balanced') {
+        await Auth.fetch(`/test-cases/batch/targets/${id}/regenerate`, {
+            method: 'POST',
+            body: JSON.stringify({ mode })
+        });
+        UI.toast('Regeneration job created', 'success');
+        UI.closeModal();
+        await this.list();
+        this.render();
+        this.startBatchPolling();
+    },
+
+    async deleteSelectedBatchTargets() {
+        const ids = Array.from(State.batchSelectedCaseIds);
+        if (!ids.length) return;
+        UI.confirm(`Delete ${ids.length} selected batch target(s)?`, async () => {
+            await Auth.fetch('/test-cases/batch/targets', { method: 'DELETE', body: JSON.stringify(ids) });
+            State.batchSelectedCaseIds = new Set();
+            UI.toast('Deleted', 'success');
+            await this.list();
+            this.render();
+        });
+    },
+
+    async executeSelectedBatchCases() {
+        const targetIds = Array.from(State.batchSelectedCaseIds);
+        if (!targetIds.length) { UI.toast('Select approved batch targets to run', 'warning'); return; }
+        const selectedTargets = (State.batchTargets || []).filter(t => State.batchSelectedCaseIds.has(t.id));
+        const invalidTarget = selectedTargets.find(t => t.status !== 'Approved');
+        if (invalidTarget) {
+            UI.toast(`Approve "${invalidTarget.title}" before running it`, 'warning');
+            return;
+        }
+        const projectIds = Array.from(new Set(selectedTargets.map(t => t.group_id).filter(Boolean)));
+        if (projectIds.length !== 1) {
+            UI.toast('Select batch targets from one project for a shared run setup', 'warning');
+            return;
+        }
+
+        State.batchRunMobileConfig = null;
+        const groupId = projectIds[0];
+        const projectName = selectedTargets[0]?.project || 'Project';
+        const [credentialsRes, configMapsRes] = await Promise.all([
+            Auth.fetch('/credentials'),
+            Auth.fetch('/config-maps')
+        ]);
+        const credentials = (await credentialsRes.json()).filter(c => c.group_id == groupId);
+        const configMaps = (await configMapsRes.json()).filter(m => m.group_id == groupId);
+        const credentialOptions = '<option value="">-- Manual Input --</option>' + credentials.map(c => {
+            const label = c.username || c.email_user || 'OTP only';
+            return `<option value="${c.id}">${UI.escapeHTML(c.name)} (${UI.escapeHTML(label)})</option>`;
+        }).join('');
+        const configMapOptions = '<option value="">-- No Config Map --</option>' + configMaps.map(m =>
+            `<option value="${m.id}">${UI.escapeHTML(m.name)} (${UI.escapeHTML(m.filename)})</option>`
+        ).join('');
+
+        UI.modal(`
+            <div style="width:min(620px, calc(100vw - 40px)); max-height:86vh; overflow:auto">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; border-bottom:1px solid var(--border); padding-bottom:12px; margin-bottom:18px">
+                    <div>
+                        <h3 style="margin:0">Run Selected Batch Targets</h3>
+                        <div style="font-size:12px; color:var(--text-muted); margin-top:4px">${targetIds.length} target(s) - ${UI.escapeHTML(projectName)}</div>
+                    </div>
+                    <button class="btn btn-icon-only" onclick="UI.closeModal()"><i data-lucide="x"></i></button>
+                </div>
+
+                <div class="form-group-row">
+                    <label>Target Group</label>
+                    <input type="text" value="${UI.escapeHTML(projectName)}" disabled style="width:100%">
+                </div>
+                <div class="form-group-row">
+                    <label>Group Credentials</label>
+                    <select id="batch-run-credential" style="width:100%">${credentialOptions}</select>
+                </div>
+                <div class="form-group-row">
+                    <label>Config Map (Env Vars)</label>
+                    <select id="batch-run-config-map" style="width:100%">${configMapOptions}</select>
+                </div>
+                <div class="form-group-row">
+                    <label>Platform</label>
+                    <div class="platform-toggle">
+                        <label class="toggle-option">
+                            <input type="radio" name="batchRunPlatformType" value="web" checked onchange="CaseArchive.onBatchRunPlatformChange()">
+                            <span>Web (Desktop)</span>
+                        </label>
+                        <label class="toggle-option">
+                            <input type="radio" name="batchRunPlatformType" value="mobile" onchange="CaseArchive.onBatchRunPlatformChange()">
+                            <span>Mobile (Device/Cloud)</span>
+                        </label>
+                    </div>
+                </div>
+                <div class="form-group-row">
+                    <label>Target URL / Deep Link</label>
+                    <div style="width:100%">
+                        <input id="batch-run-url" type="text" value="http://10.160.13.190" style="width:100%">
+                        <button id="batch-run-mobile-summary" type="button" onclick="CaseArchive.openBatchRunMobileConfig()" style="display:none; width:100%; text-align:left; border:1px solid var(--border); background:var(--bg-main); border-radius:var(--radius-sm); padding:12px; cursor:pointer; color:var(--text-main)"></button>
+                    </div>
+                </div>
+                <div class="form-group-row">
+                    <label>Language</label>
+                    <select id="batch-run-language" style="width:100%">
+                        <option value="English">English</option>
+                        <option value="Chinese">Chinese</option>
+                    </select>
+                </div>
+                <div style="margin-top:18px; display:flex; flex-direction:column; gap:12px; padding:12px; background:var(--background); border-radius:var(--radius-md)">
+                    <div style="display:flex; align-items:center; gap:10px">
+                        <input type="checkbox" id="batch-run-uiux" checked style="width:18px; height:18px; margin:0; cursor:pointer">
+                        <label for="batch-run-uiux" style="font-size:13px; font-weight:600; cursor:pointer; color:var(--text-secondary)">Enable AI UI/UX Verification (Skill)</label>
+                    </div>
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:24px">
+                    <button class="btn btn-outline" onclick="UI.closeModal()">Cancel</button>
+                    <button id="batch-run-submit" class="btn btn-blue" onclick="CaseArchive.submitBatchRun(${JSON.stringify(targetIds)})"><i data-lucide="play"></i> Run Selected</button>
+                </div>
+            </div>
+        `);
+        this.renderBatchRunMobileSummary();
+        if (window.lucide) lucide.createIcons({ props: { query: '#active-modal-overlay' } });
+    },
+
+    onBatchRunPlatformChange() {
+        const platformType = document.querySelector('input[name="batchRunPlatformType"]:checked')?.value || 'web';
+        const urlInput = document.getElementById('batch-run-url');
+        const summary = document.getElementById('batch-run-mobile-summary');
+        if (!urlInput || !summary) return;
+        if (platformType === 'web') {
+            State.batchRunMobileConfig = null;
+            urlInput.style.display = 'block';
+            urlInput.disabled = false;
+            if (!urlInput.value) urlInput.value = 'http://10.160.13.190';
+            summary.style.display = 'none';
+            return;
+        }
+        urlInput.style.display = 'none';
+        summary.style.display = 'block';
+        this.renderBatchRunMobileSummary();
+        if (!State.batchRunMobileConfig) this.openBatchRunMobileConfig();
+    },
+
+    renderBatchRunMobileSummary() {
+        const summary = document.getElementById('batch-run-mobile-summary');
+        if (!summary) return;
+        const config = State.batchRunMobileConfig;
+        if (!config) {
+            summary.innerHTML = `
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:12px">
+                    <div>
+                        <div style="font-weight:800; font-size:13px">Mobile configuration required</div>
+                        <div style="font-size:12px; color:var(--text-muted); margin-top:3px">Select a device or cloud target and application.</div>
+                    </div>
+                    <span class="badge badge-blue">Configure</span>
+                </div>`;
+            return;
+        }
+        const provider = config.provider === 'gads' ? 'Real Device (GADS)' : 'Cloud Emulator';
+        summary.innerHTML = `
+            <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px">
+                <div style="min-width:0">
+                    <div style="font-weight:800; font-size:13px; margin-bottom:4px">${provider}</div>
+                    <div style="font-size:12px; color:var(--text-secondary); line-height:1.55">
+                        <div><strong>Device:</strong> ${UI.escapeHTML(config.device_label || config.device_id || '')}</div>
+                        <div><strong>Platform:</strong> ${UI.escapeHTML(String(config.platform || '').toUpperCase())}</div>
+                        <div><strong>App:</strong> <span style="font-family:var(--font-mono); font-size:11px">${UI.escapeHTML(config.app_label || config.app || '')}</span></div>
+                        <div><strong>Appium:</strong> <span style="font-family:var(--font-mono); font-size:11px">${UI.escapeHTML(config.server_url || config.appium_url || '')}</span></div>
+                    </div>
+                </div>
+                <span class="badge badge-blue" style="white-space:nowrap">Modify</span>
+            </div>`;
+    },
+
+    async openBatchRunMobileConfig() {
+        UI.toast('Fetching available mobile devices...', 'info', 'batch_fetch_devices');
+        try {
+            const [devicesRes, appsRes] = await Promise.all([
+                Auth.fetch('/mobile/available-devices'),
+                Auth.fetch('/mobile/apps')
+            ]);
+            State.batchRunDevices = await devicesRes.json();
+            const appsBody = await appsRes.json();
+            State.batchRunApps = appsBody.items || [];
+            UI.toast(`Found ${State.batchRunDevices.length} mobile devices`, 'success', 'batch_fetch_devices');
+        } catch (e) {
+            UI.toast('Error loading mobile devices', 'error');
+            return;
+        }
+        const existing = State.batchRunMobileConfig || {};
+        const existingOverlay = document.getElementById('batch-run-mobile-overlay');
+        if (existingOverlay) existingOverlay.remove();
+        const overlay = document.createElement('div');
+        overlay.className = 'overlay';
+        overlay.id = 'batch-run-mobile-overlay';
+        overlay.innerHTML = `<div class="card" style="position:relative">
+            <div id="batch-run-mobile-modal" style="width:min(460px, calc(100vw - 40px))">
+                <h3 style="margin-top:0; border-bottom:1px solid var(--border); padding-bottom:12px">Mobile Mission Setup</h3>
+                <div class="form-group" style="margin-bottom:20px">
+                    <label style="font-weight:700; color:var(--text-secondary); margin-bottom:10px; display:block">Resource Type</label>
+                    <div class="platform-toggle">
+                        <label class="toggle-option">
+                            <input type="radio" name="batchRunMobileProvider" value="emulator_cloud" ${existing.provider !== 'gads' ? 'checked' : ''} onchange="CaseArchive.updateBatchRunDeviceList()">
+                            <span>Cloud Emulator</span>
+                        </label>
+                        <label class="toggle-option">
+                            <input type="radio" name="batchRunMobileProvider" value="gads" ${existing.provider === 'gads' ? 'checked' : ''} onchange="CaseArchive.updateBatchRunDeviceList()">
+                            <span>Real Device (GADS)</span>
+                        </label>
+                    </div>
+                </div>
+                <div class="form-group" style="margin-bottom:16px">
+                    <label style="font-weight:700; color:var(--text-secondary)">Target Device</label>
+                    <select id="batch-run-mobile-device" style="width:100%; padding:8px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); margin-top:4px" onchange="CaseArchive.updateBatchRunAppList()">
+                        <option value="">-- Select Device --</option>
+                    </select>
+                </div>
+                <div class="form-group" style="margin-bottom:24px">
+                    <label style="font-weight:700; color:var(--text-secondary)">Target Application</label>
+                    <select id="batch-run-mobile-app" style="width:100%; padding:8px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); margin-top:4px" onchange="CaseArchive.onBatchRunAppChange()">
+                        <option value="">-- Select Application --</option>
+                        <option value="custom">-- Other (Enter Custom ID) --</option>
+                    </select>
+                    <input type="text" id="batch-run-mobile-package" placeholder="e.g. com.fortinet.ftm" style="width:100%; padding:8px; margin-top:8px; display:none">
+                </div>
+                <div class="flex-row" style="justify-content:flex-end; gap:12px">
+                    <button class="btn btn-outline" onclick="CaseArchive.cancelBatchRunMobileConfig()">Cancel</button>
+                    <button class="btn btn-blue" onclick="CaseArchive.submitBatchRunMobileConfig()">Save Configuration</button>
+                </div>
+            </div>
+        </div>`;
+        document.body.appendChild(overlay);
+        overlay.onclick = (e) => { if (e.target === overlay) CaseArchive.cancelBatchRunMobileConfig(); };
+        this.updateBatchRunDeviceList();
+        if (existing.device_id) {
+            const devSel = document.getElementById('batch-run-mobile-device');
+            if (devSel) {
+                devSel.value = existing.device_id;
+                this.updateBatchRunAppList();
+            }
+            const appSel = document.getElementById('batch-run-mobile-app');
+            const customInput = document.getElementById('batch-run-mobile-package');
+            const hasApp = (State.batchRunApps || []).some(a => a.package_id === existing.app);
+            if (appSel && existing.app) {
+                appSel.value = hasApp ? existing.app : 'custom';
+                this.onBatchRunAppChange();
+                if (!hasApp && customInput) customInput.value = existing.app;
+            }
+        }
+    },
+
+    updateBatchRunDeviceList() {
+        const provider = document.querySelector('input[name="batchRunMobileProvider"]:checked')?.value || 'emulator_cloud';
+        const select = document.getElementById('batch-run-mobile-device');
+        if (!select) return;
+        const devices = (State.batchRunDevices || []).filter(d => d.provider === provider);
+        select.innerHTML = devices.length
+            ? '<option value="">-- Select Device --</option>' + devices.map(d => `<option value="${UI.escapeHTML(d.id)}">${UI.escapeHTML(d.name)} (${UI.escapeHTML(d.version)}) [${UI.escapeHTML(String(d.platform).toUpperCase())}]</option>`).join('')
+            : '<option value="">No devices available for this type</option>';
+        this.updateBatchRunAppList();
+    },
+
+    updateBatchRunAppList() {
+        const devSelect = document.getElementById('batch-run-mobile-device');
+        const appSelect = document.getElementById('batch-run-mobile-app');
+        if (!devSelect || !appSelect) return;
+        const device = (State.batchRunDevices || []).find(d => d.id === devSelect.value);
+        if (!device) {
+            appSelect.innerHTML = '<option value="">-- Select Device First --</option>';
+            this.onBatchRunAppChange();
+            return;
+        }
+        const apps = (State.batchRunApps || []).filter(a => a.platform === device.platform);
+        appSelect.innerHTML = '<option value="">-- Select Application --</option>' +
+            apps.map(a => `<option value="${UI.escapeHTML(a.package_id)}">${UI.escapeHTML(a.name)} (${UI.escapeHTML(a.package_id)})</option>`).join('') +
+            '<option value="custom">-- Other (Enter Custom ID) --</option>';
+        this.onBatchRunAppChange();
+    },
+
+    onBatchRunAppChange() {
+        const select = document.getElementById('batch-run-mobile-app');
+        const input = document.getElementById('batch-run-mobile-package');
+        if (!select || !input) return;
+        input.style.display = select.value === 'custom' ? 'block' : 'none';
+        if (select.value !== 'custom') input.value = select.value;
+    },
+
+    cancelBatchRunMobileConfig() {
+        const overlay = document.getElementById('batch-run-mobile-overlay');
+        if (overlay) overlay.remove();
+        if (!State.batchRunMobileConfig) {
+            const webRadio = document.querySelector('input[name="batchRunPlatformType"][value="web"]');
+            if (webRadio) webRadio.checked = true;
+            const urlInput = document.getElementById('batch-run-url');
+            const summary = document.getElementById('batch-run-mobile-summary');
+            if (urlInput) urlInput.style.display = 'block';
+            if (summary) summary.style.display = 'none';
+        }
+        this.renderBatchRunMobileSummary();
+    },
+
+    submitBatchRunMobileConfig() {
+        const provider = document.querySelector('input[name="batchRunMobileProvider"]:checked')?.value || 'emulator_cloud';
+        const deviceId = document.getElementById('batch-run-mobile-device')?.value;
+        const appSelect = document.getElementById('batch-run-mobile-app');
+        const customInput = document.getElementById('batch-run-mobile-package');
+        if (!deviceId) { UI.toast('Please select a target device', 'warning'); return; }
+        const appPackage = appSelect?.value === 'custom' ? customInput?.value : appSelect?.value;
+        if (!appPackage) { UI.toast('Please select an app or enter a package id', 'warning'); return; }
+        const device = (State.batchRunDevices || []).find(d => d.id === deviceId);
+        const app = (State.batchRunApps || []).find(a => a.package_id === appPackage);
+        State.batchRunMobileConfig = {
+            device_id: deviceId,
+            udid: device?.udid || deviceId,
+            appium_url: device?.appium_url || (provider === 'gads' ? 'https://devicehub.qa.fortinet-us.com/grid' : ''),
+            server_url: device?.appium_url || (provider === 'gads' ? 'https://devicehub.qa.fortinet-us.com/grid' : ''),
+            app: appPackage,
+            provider,
+            platform: device?.platform || 'android',
+            device_label: device ? `${device.name} (${device.version})` : deviceId,
+            app_label: app ? `${app.name} (${app.package_id})` : appPackage,
+            capabilities: {
+                "platformName": device?.platform === 'ios' ? "iOS" : "Android",
+                "appium:udid": deviceId,
+                "appium:app": appPackage,
+                "appium:automationName": device?.platform === 'ios' ? "XCUITest" : "UiAutomator2"
+            }
+        };
+        const overlay = document.getElementById('batch-run-mobile-overlay');
+        if (overlay) overlay.remove();
+        this.renderBatchRunMobileSummary();
+        UI.toast('Mobile platform configured successfully', 'success');
+    },
+
+    async submitBatchRun(targetIds) {
+        const submit = document.getElementById('batch-run-submit');
+        const platformType = document.querySelector('input[name="batchRunPlatformType"]:checked')?.value || 'web';
+        const credentialVal = document.getElementById('batch-run-credential')?.value;
+        const configMapVal = document.getElementById('batch-run-config-map')?.value;
+        const language = document.getElementById('batch-run-language')?.value || 'English';
+        const enableUiux = !!document.getElementById('batch-run-uiux')?.checked;
+        const url = document.getElementById('batch-run-url')?.value || '';
+        let platform = 'web';
+        let platformConfig = null;
+        let finalUrl = url;
+
+        if (platformType === 'web') {
+            if (!url || !url.startsWith('http')) {
+                UI.toast('Please provide a valid URL', 'warning');
+                return;
+            }
+        } else {
+            if (!State.batchRunMobileConfig) {
+                UI.toast('Mobile platform not configured', 'warning');
+                return;
+            }
+            platform = State.batchRunMobileConfig.provider === 'emulator_cloud'
+                ? 'android_emulator'
+                : (State.batchRunMobileConfig.platform === 'ios' ? 'ios_real' : 'android_real');
+            platformConfig = JSON.stringify(State.batchRunMobileConfig);
+            finalUrl = null;
+        }
+
+        try {
+            if (submit) {
+                submit.disabled = true;
+                submit.innerHTML = '<i data-lucide="loader-2" class="spin"></i> Dispatching...';
+                if (window.lucide) lucide.createIcons({ props: { query: '#batch-run-submit' } });
+            }
+            const res = await Auth.fetch('/test-cases/batch/execute', {
+                method: 'POST',
+                body: JSON.stringify({
+                    target_ids: targetIds,
+                    url: finalUrl,
+                    credential_id: credentialVal ? parseInt(credentialVal) : null,
+                    config_map_id: configMapVal ? parseInt(configMapVal) : null,
+                    platform,
+                    platform_config: platformConfig,
+                    enable_uiux: enableUiux,
+                    language
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Failed to dispatch batch runs');
+            UI.closeModal();
+            UI.toast(`${data.run_ids.length} runs dispatched`, 'success');
+            CaseArchive.switchTab('tab-test-runs');
+            TestRunsTab.load();
+        } catch (e) {
+            UI.toast(e.message || 'Failed to dispatch batch runs', 'error');
+            if (submit) {
+                submit.disabled = false;
+                submit.innerHTML = '<i data-lucide="play"></i> Run Selected';
+                if (window.lucide) lucide.createIcons({ props: { query: '#batch-run-submit' } });
+            }
+        }
     },
 
     renderCraftSpace(container) {
@@ -2520,7 +3348,10 @@ const CaseArchive = {
                         <div class="browser-tab ${State.browserTab==='tool'?'active':''}" onclick="window.CaseArchive.setBrowserTab('tool')">Tool</div>
                         <div class="browser-tab ${State.browserTab==='cred'?'active':''}" onclick="window.CaseArchive.setBrowserTab('cred')">Cred</div>
                     </div>
-                    <div class="browser-search"><input type="text" id="browser-search-input" placeholder="Search..." oninput="window.CaseArchive.renderRegistryList(this.value)"></div>
+                    <div class="browser-search" style="display:grid; grid-template-columns:minmax(0, 1fr) 96px; gap:6px; align-items:center">
+                        <input type="text" id="browser-search-input" placeholder="Search..." oninput="window.CaseArchive.renderRegistryList(this.value)" style="width:100%; min-width:0">
+                        <select data-project-filter class="btn-outline btn-sm" title="Project" style="width:96px; min-width:0; padding-left:6px; padding-right:18px" onchange="CaseArchive.setFilter('project', this.value)"></select>
+                    </div>
                     <div id="registry-list" class="component-list"></div>
                 </aside>
 
@@ -2567,6 +3398,7 @@ const CaseArchive = {
         
         this.renderRegistryList();
         this.renderComposedCanvas();
+        this.loadFilterOptions();
         
         // Restore chat bubbles if any
         if (State.aiChatHistory.length > 0) {
@@ -3325,23 +4157,23 @@ ${res.source}
     async loadFilterOptions() {
         const projects = await (await Auth.fetch('/projects')).json();
         State.allProjects = projects; // Cache projects
-        const pSel = document.getElementById('global-filter-project');
-        if (pSel) {
+        document.querySelectorAll('[data-project-filter]').forEach(pSel => {
             pSel.innerHTML = '<option value="">All Projects</option>' + projects.map(p => `<option value="${p.name}" ${this.filters.project===p.name?'selected':''}>${p.name}</option>`).join('');
             // Set the actual value to ensure the select element reflects the current filter
             pSel.value = this.filters.project || '';
-        }
+        });
+    },
+    saveArchiveState() {
+        localStorage.setItem('caseArchive_filters', JSON.stringify({
+            filters: { ...this.filters },
+            view: this.view,
+            page: this.page
+        }));
     },
     setFilter(k, v) {
         this.filters[k] = v;
         this.page = 1;
-        // Save state to localStorage for persistence across page reloads
-        const stateToSave = {
-            filters: { ...this.filters },
-            view: this.view,
-            page: this.page
-        };
-        localStorage.setItem('caseArchive_filters', JSON.stringify(stateToSave));
+        this.saveArchiveState();
         this.render();
         if (this.view === 'legos') this.renderRegistryList(document.getElementById('browser-search-input')?.value || '');
     },
@@ -4609,6 +5441,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 2. Initial load for the default active tab
     if (activeBtn) {
         const t = activeBtn.dataset.tab;
+        if (t !== 'tab-batch-planner' && window.CaseArchive) CaseArchive.stopBatchPolling();
         // Hide all tabs first
         document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
         
@@ -4617,7 +5450,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (target) target.classList.add('active');
 
         if (t === 'tab-task') Generator.load();
-        else if (t === 'tab-cases') CaseArchive.load();
+        else if (t === 'tab-test-cases') { CaseArchive.view = 'missions'; CaseArchive.load(); }
+        else if (t === 'tab-batch-planner') { CaseArchive.view = 'batch'; CaseArchive.load(); }
+        else if (t === 'tab-craft-space') { CaseArchive.view = 'legos'; CaseArchive.load(); }
     }
 });
 

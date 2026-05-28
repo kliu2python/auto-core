@@ -70,6 +70,10 @@ Example mobile token activation breakdown:
    - **Mobile Appium session rule**: For `mobile.launch_appium_session`, set `params.target_type` to exactly `physical` for real devices and exactly `emulator` for emulators. Never use UI platform names such as `ios_real`, `android_real`, or `android_emulator` as `target_type`; those belong to the test platform, not this lego parameter.
    - If NO block matches, set `step_type: "dynamic"`, `is_lego: false`. AI Thinker will explore this step.
 5. **Verification Requirement**: Every plan MUST end with a "Verify" step.
+6. **Grounding Metadata Requirement**: When product docs, ConfigMaps, similar cases, or registered blocks are supplied, every step SHOULD include:
+   - `source_refs`: short references to the exact source names used, such as `fic.md | Realm settings`, `case_xxxx`, `ConfigMap: lab-users`, or `CODE_ACTION: mobile.launch_appium_session`.
+   - `assumptions`: an array of any unsupported behavior, missing values, or reviewer-facing uncertainty. Use an empty array when none.
+   - `confidence`: a number from 0.0 to 1.0. Lower confidence when a step is inferred instead of directly supported.
 
 # Output Format (Strict JSON)
 {{
@@ -83,7 +87,10 @@ Example mobile token activation breakdown:
       "is_lego": true | false,
       "lego_id": "case_xxxx" | null,
       "action_name": "service.method" | null,
-      "params": {{ "key": "value" }} | null
+      "params": {{ "key": "value" }} | null,
+      "source_refs": ["source used for this step"] | null,
+      "assumptions": ["unsupported assumption requiring review"] | [],
+      "confidence": 0.0
     }}
   ]
 }}

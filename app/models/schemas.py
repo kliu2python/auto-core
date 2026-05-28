@@ -10,6 +10,9 @@ class TaskStep(BaseModel):
     lego_id: Optional[str] = Field(None, description="The ID if it's a DB-based block (case_xxx)")
     action_name: Optional[str] = Field(None, description="The name if it's a code-defined block (service.method)")
     params: Optional[Dict[str, Any]] = Field(None, description="Inferred parameters for lego blocks")
+    source_refs: Optional[List[str]] = Field(None, description="Knowledge snippets, cases, or config references supporting this step")
+    assumptions: Optional[List[str]] = Field(None, description="Unsupported or reviewer-facing assumptions for this step")
+    confidence: Optional[float] = Field(None, description="0.0 to 1.0 confidence that this step is grounded in the supplied context")
 
 class StrategicPlan(BaseModel):
     test_case_name: str

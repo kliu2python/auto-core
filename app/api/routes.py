@@ -26,7 +26,7 @@ from app.engine.docker_executor import DockerManager
 from app.engine.soar.registry import registry
 from app.core.config import SCRIPTS_DIR, KNOWLEDGE_DIR, REPORTS_DIR, SECRET_KEY, ALGORITHM, redis_client
 from app.core.auth import verify_password, get_password_hash, create_access_token, get_user
-from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun, MetaTestCase, ComposedTestCase, ConfigMap, TestCaseHistory, TestCaseRun, TaskExecutionState
+from app.core.database import get_db, User, Group, Task, Credential, Issue, IssueReply, Attachment, ScriptRun, MetaTestCase, ComposedTestCase, ConfigMap, TestCaseHistory, TestCaseRun, TaskExecutionState, BatchTestTarget
 from app.engine.reliability import execution_state_to_summary
 
 router = APIRouter()
@@ -594,6 +594,42 @@ async def run_task(task_id: str, body: ExecutionRequest = Body(...), db: Session
     db.commit()
     execute_automation_task.delay(task.id)
     return {"status": "dispatched"}
+
+@router.post("/tasks/{task_id}/stop")
+async def stop_task(task_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404)
+    if task.creator_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized to stop this mission")
+    if task.status not in {"running", "recovering"}:
+        raise HTTPException(status_code=409, detail=f"Mission is {task.status}, not running")
+
+    task.status = "stopped"
+    task.finished_at = datetime.utcnow()
+    task.failure_reason = "Stopped by user"
+    state = db.query(TaskExecutionState).filter(TaskExecutionState.task_id == task_id).first()
+    if state:
+        state.failure_category = "user_stopped"
+        state.last_error = "Stopped by user"
+        state.heartbeat_at = datetime.utcnow()
+    db.commit()
+
+    try:
+        DockerManager.stop_container(task_id)
+    except Exception as e:
+        logger.error(f"Failed to stop container for task {task_id}: {e}")
+
+    event = {
+        "status": "stopped",
+        "task_id": task_id,
+        "message": "Mission stopped by user",
+        "error": "Stopped by user",
+    }
+    redis_client.set(f"task:{task_id}:latest", json.dumps(event), ex=3600)
+    redis_client.publish(f"task:{task_id}:stream", json.dumps(event))
+    return {"status": "stopped"}
+
 @router.get("/tasks/{task_id}/report")
 async def get_task_report(task_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     task = db.query(Task).filter(Task.id == task_id).first()
@@ -830,6 +866,8 @@ async def list_cases(db: Session = Depends(get_db), current_user: User = Depends
         query = query.filter(ComposedTestCase.group_id.in_(group_ids))
     if meta_only:
         query = query.filter(ComposedTestCase.tags.contains("meta"))
+    else:
+        query = query.filter(or_(ComposedTestCase.tags.is_(None), ~ComposedTestCase.tags.contains("batch")))
     cases = query.all()
     return [{
         "id": c.id, "name": c.name, "url": c.url, "goal": c.goal,
@@ -955,6 +993,317 @@ async def get_generation_result(session_id: str):
     if not data:
         return {"status": "processing"}
     return json.loads(data)
+
+def _batch_target_payload(target: BatchTestTarget) -> Dict[str, Any]:
+    status = target.status or "New"
+    domain_context = {}
+    if getattr(target, "domain_context_json", None):
+        try:
+            domain_context = json.loads(target.domain_context_json)
+        except Exception:
+            domain_context = {}
+    return {
+        "id": target.id,
+        "title": target.title,
+        "content": target.content,
+        "source_type": getattr(target, "source_type", None) or "manual",
+        "test_steps": json.loads(target.steps_json) if target.steps_json else [],
+        "domain_context": domain_context,
+        "project": target.group.name if target.group else "Global",
+        "group_id": target.group_id,
+        "reviewer": target.reviewer.username if target.reviewer else "",
+        "reviewer_id": target.reviewer_id,
+        "status": status,
+        "failure_reason": target.failure_reason,
+        "case_id": target.case_id,
+        "created_at": target.created_at.isoformat() if target.created_at else None,
+        "updated_at": target.updated_at.isoformat() if target.updated_at else None,
+    }
+
+def _assert_group_access(group_id: int, current_user: User):
+    user_group_ids = [g.id for g in current_user.groups]
+    if current_user.role != "admin" and group_id not in user_group_ids:
+        raise HTTPException(status_code=403, detail="You do not have permission for this project.")
+
+def _ensure_case_for_batch_target(target: BatchTestTarget, db: Session, current_user: User) -> str:
+    if target.case_id:
+        case = db.query(ComposedTestCase).filter(ComposedTestCase.id == target.case_id).first()
+        if case:
+            case.name = target.title or case.name
+            case.goal = target.content
+            case.steps_json = target.steps_json or case.steps_json
+            generate_case_script(case, db)
+            return case.id
+
+    case_id = f"case_{uuid.uuid4().hex[:8]}"
+    case = ComposedTestCase(
+        id=case_id,
+        name=target.title or f"Batch Target {target.id}",
+        url="http://10.160.13.190",
+        goal=target.content,
+        group_id=target.group_id,
+        platform="web",
+        enable_uiux=True,
+        language="English",
+        steps_json=target.steps_json or "[]",
+        creator_id=current_user.id,
+        tags="batch",
+    )
+    db.add(case)
+    db.flush()
+    generate_case_script(case, db)
+    target.case_id = case_id
+    return case_id
+
+@router.get("/test-cases/batch/targets")
+async def list_batch_test_targets(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    query = db.query(BatchTestTarget)
+    if current_user.role != "admin":
+        group_ids = [g.id for g in current_user.groups]
+        query = query.filter(BatchTestTarget.group_id.in_(group_ids))
+    targets = query.order_by(BatchTestTarget.created_at.desc()).all()
+    return [_batch_target_payload(t) for t in targets]
+
+@router.post("/test-cases/batch/targets")
+async def create_batch_test_target(
+    content: str = Body(...),
+    group_id: int = Body(...),
+    source_type: str = Body("manual"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    content = content.strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="Content is required")
+    _assert_group_access(group_id, current_user)
+
+    target = BatchTestTarget(
+        title=content[:80],
+        content=content,
+        source_type=source_type or "manual",
+        group_id=group_id,
+        creator_id=current_user.id,
+        status="New",
+    )
+    db.add(target)
+    db.commit()
+    db.refresh(target)
+    from app.engine.worker import generate_batch_test_target_task
+    generate_batch_test_target_task.delay(target.id)
+    return _batch_target_payload(target)
+
+@router.post("/test-cases/batch/generate")
+async def generate_batch_test_cases(
+    file: UploadFile = File(...),
+    group_id: Optional[str] = Form(None),
+    content: Optional[str] = Form(None),
+    source_type: str = Form("oriole"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if not group_id or group_id.lower() == "null":
+        raise HTTPException(status_code=400, detail="Project is required")
+    final_group_id = int(group_id)
+    _assert_group_access(final_group_id, current_user)
+
+    items = []
+    if file and file.filename:
+        raw = await file.read()
+        if raw:
+            from app.engine.worker import _extract_batch_source_items
+            items.extend(_extract_batch_source_items(file.filename, base64.b64encode(raw).decode("ascii"), source_type))
+    if content:
+        items.extend([line.strip() for line in content.splitlines() if line.strip()])
+    items = [item for item in items if item.strip()][:200]
+    if not items:
+        raise HTTPException(status_code=400, detail="No test targets found")
+
+    targets = []
+    for item in items:
+        target = BatchTestTarget(
+            title=item[:80],
+            content=item,
+            source_type=source_type or "manual",
+            group_id=final_group_id,
+            creator_id=current_user.id,
+            status="New",
+        )
+        db.add(target)
+        targets.append(target)
+    db.commit()
+
+    from app.engine.worker import generate_batch_test_target_task
+    for target in targets:
+        db.refresh(target)
+        generate_batch_test_target_task.delay(target.id)
+    return {"status": "success", "created": len(targets), "items": [_batch_target_payload(t) for t in targets]}
+
+@router.get("/test-cases/batch/result/{session_id}")
+async def get_batch_test_case_result(session_id: str):
+    data = redis_client.get(f"batch_test_cases:session:{session_id}")
+    if not data:
+        return {"status": "processing", "completed": 0, "total": 0, "cases": []}
+    return json.loads(data)
+
+@router.put("/test-cases/batch/targets/{target_id}")
+async def update_batch_test_target(
+    target_id: int,
+    data: Dict[str, Any] = Body(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    target = db.query(BatchTestTarget).filter(BatchTestTarget.id == target_id).first()
+    if not target:
+        raise HTTPException(status_code=404)
+    _assert_group_access(target.group_id, current_user)
+
+    if "title" in data:
+        target.title = str(data["title"])[:160]
+    if "content" in data:
+        target.content = str(data["content"])
+    if "test_steps" in data:
+        target.steps_json = json.dumps(data["test_steps"] or [])
+    if "status" in data:
+        status_value = data["status"]
+        if status_value not in {"New", "Pending", "Approved", "Denied"}:
+            raise HTTPException(status_code=400, detail="Invalid status")
+        if status_value == "Approved" and not json.loads(target.steps_json or "[]"):
+            raise HTTPException(status_code=400, detail="Cannot approve a target without test steps.")
+        target.status = status_value
+        target.reviewer_id = current_user.id
+    db.flush()
+    db.commit()
+    db.refresh(target)
+    return _batch_target_payload(target)
+
+@router.post("/test-cases/batch/targets/{target_id}/regenerate")
+async def regenerate_batch_test_target(
+    target_id: int,
+    data: Dict[str, Any] = Body(default={}),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    target = db.query(BatchTestTarget).filter(BatchTestTarget.id == target_id).first()
+    if not target:
+        raise HTTPException(status_code=404)
+    _assert_group_access(target.group_id, current_user)
+    regeneration_mode = data.get("mode") if isinstance(data, dict) else None
+    target.status = "New"
+    target.failure_reason = None
+    db.commit()
+    from app.engine.worker import generate_batch_test_target_task
+    generate_batch_test_target_task.delay(target.id, regeneration_mode=regeneration_mode)
+    return _batch_target_payload(target)
+
+@router.delete("/test-cases/batch/targets")
+async def delete_batch_test_targets(
+    ids: List[int] = Body(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    targets = db.query(BatchTestTarget).filter(BatchTestTarget.id.in_(ids)).all()
+    deleted = 0
+    for target in targets:
+        _assert_group_access(target.group_id, current_user)
+        db.delete(target)
+        deleted += 1
+    db.commit()
+    return {"status": "success", "deleted": deleted}
+
+@router.post("/test-cases/batch/save")
+async def save_batch_test_cases(
+    cases: List[Dict[str, Any]] = Body(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    raise HTTPException(
+        status_code=410,
+        detail="Batch planner targets are not saved to the Test Cases library. Execute approved targets from the planner instead.",
+    )
+
+@router.post("/test-cases/batch/execute")
+async def execute_batch_cases(
+    target_ids: List[int] = Body(...),
+    url: Optional[str] = Body(None),
+    credential_id: Optional[int] = Body(None),
+    config_map_id: Optional[int] = Body(None),
+    platform: Optional[str] = Body(None),
+    platform_config: Optional[str] = Body(None),
+    enable_uiux: Optional[bool] = Body(None),
+    language: Optional[str] = Body(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if not target_ids:
+        raise HTTPException(status_code=400, detail="Select at least one approved target.")
+    run_ids = []
+    if config_map_id:
+        config_map = db.query(ConfigMap).filter(ConfigMap.id == config_map_id).first()
+        if not config_map:
+            raise HTTPException(status_code=404, detail="Config Map not found")
+        _assert_group_access(config_map.group_id, current_user)
+
+    for target_id in target_ids:
+        target = db.query(BatchTestTarget).filter(BatchTestTarget.id == target_id).first()
+        if not target:
+            raise HTTPException(status_code=404, detail=f"Batch target not found: {target_id}")
+        _assert_group_access(target.group_id, current_user)
+        if config_map_id and config_map.group_id != target.group_id:
+            raise HTTPException(status_code=400, detail="Config Map must belong to the selected batch target project.")
+        if target.status != "Approved":
+            raise HTTPException(status_code=400, detail=f"Target must be approved before execution: {target.title}")
+        if not json.loads(target.steps_json or "[]"):
+            raise HTTPException(status_code=400, detail=f"Target has no generated test steps: {target.title}")
+
+        case_id = _ensure_case_for_batch_target(target, db, current_user)
+        case = db.query(ComposedTestCase).filter(ComposedTestCase.id == case_id).first()
+        if case.is_disabled:
+            raise HTTPException(status_code=400, detail=f"Test case is disabled: {case.name}")
+
+        final_platform = platform or case.platform or "web"
+        final_platform_config = platform_config or case.platform_config
+        case.platform = final_platform
+        if platform_config is not None:
+            case.platform_config = platform_config
+        if enable_uiux is not None:
+            case.enable_uiux = enable_uiux
+        if language:
+            case.language = language
+        if url:
+            case.url = url
+
+        if final_platform != "web" and final_platform_config:
+            try:
+                config_data = json.loads(final_platform_config)
+                device_id = config_data.get("device_id")
+                if device_id:
+                    await _ensure_mobile_resource_available(device_id)
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.error(f"Failed to check mobile resource: {e}")
+
+        generate_case_script(case, db)
+        run_id = f"run_{uuid.uuid4().hex[:8]}"
+        new_run = TestCaseRun(
+            id=run_id,
+            case_id=case.id,
+            url=url or case.url,
+            status="pending",
+            creator_id=current_user.id,
+            group_id=case.group_id,
+            credential_id=credential_id,
+            platform_config=final_platform_config,
+        )
+        db.add(new_run)
+        run_ids.append(run_id)
+
+    db.commit()
+    from app.engine.worker import execute_test_case_task
+    for run_id in run_ids:
+        execute_test_case_task.delay(run_id)
+
+    return {"status": "dispatched", "run_ids": run_ids}
 
 @router.post("/test-cases")
 async def create_composed_case(name: str = Body(...), url: str = Body(...), group_id: int = Body(...), goal: str = Body("Craft Space Composition"), platform: str = Body("web"), platform_config: Optional[str] = Body(None), enable_uiux: bool = Body(True), language: str = Body("English"), steps_json: str = Body(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):

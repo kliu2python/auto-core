@@ -1,15 +1,20 @@
 import asyncio
+import base64
+import csv
+import io
 import json
 import logging
 import re
 import shutil
 import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Dict, Any, List
+from xml.etree import ElementTree
 
 from app.core.celery_app import celery_app
-from app.core.database import SessionLocal, Task, ComposedTestCase, ScriptRun, TestCaseRun, TaskExecutionState
+from app.core.database import SessionLocal, Task, ComposedTestCase, ScriptRun, TestCaseRun, TaskExecutionState, BatchTestTarget
 from app.core.config import (
     redis_client, REPORTS_DIR, SCRIPTS_DIR
 )
@@ -25,6 +30,126 @@ from app.engine.reliability import (
 
 logger = logging.getLogger("Worker")
 logger.setLevel(logging.INFO)
+
+def _clip_text(value: str, limit: int = 1200) -> str:
+    value = re.sub(r"\s+", " ", str(value or "")).strip()
+    return value[:limit] + ("..." if len(value) > limit else "")
+
+def _token_overlap_score(query: str, text: str) -> int:
+    query_tokens = set(re.findall(r"[a-zA-Z0-9_]{3,}", (query or "").lower()))
+    text_tokens = set(re.findall(r"[a-zA-Z0-9_]{3,}", (text or "").lower()))
+    return len(query_tokens & text_tokens)
+
+def _node_to_context_source(ns) -> Dict[str, Any]:
+    node = ns.node
+    return {
+        "ref": f"{node.metadata.get('file', 'unknown')} | {node.metadata.get('section', 'root')}",
+        "file": node.metadata.get("file", "unknown"),
+        "section": node.metadata.get("section", "root"),
+        "content": _clip_text(node.get_content(), 1400),
+    }
+
+def _collect_batch_domain_context(content: str, group_id: Optional[int], source_type: str, regeneration_mode: Optional[str] = None) -> Dict[str, Any]:
+    from app.core.database import ConfigMap, Group, MetaTestCase
+
+    context: Dict[str, Any] = {
+        "source_type": source_type or "manual",
+        "regeneration_mode": regeneration_mode or "balanced",
+        "knowledge_sources": [],
+        "similar_cases": [],
+        "registered_blocks": [],
+        "config_maps": [],
+        "assumptions": [],
+        "confidence_guidance": "Prefer cited docs, similar verified cases, registered blocks, and ConfigMap values. Mark unsupported domain behavior as an assumption.",
+    }
+
+    db = SessionLocal()
+    try:
+        group = db.query(Group).get(group_id) if group_id else None
+        project_name = group.name if group else "General"
+        context["project"] = project_name
+
+        try:
+            engine = get_rag_engine()
+            query = f"{project_name} {source_type} {content}"
+            rag_res = engine.query(query, top_n=8 if regeneration_mode == "more_docs" else 5, retrieve_only=True)
+            context["knowledge_sources"] = [_node_to_context_source(ns) for ns in rag_res.get("sources", [])]
+        except Exception as e:
+            context["assumptions"].append(f"Knowledge retrieval unavailable: {e}")
+
+        cases_query = db.query(ComposedTestCase)
+        if group_id:
+            cases_query = cases_query.filter(ComposedTestCase.group_id == group_id)
+        cases = cases_query.all()
+        scored_cases = []
+        for case in cases:
+            tags = case.tags or ""
+            if "batch" in tags:
+                continue
+            haystack = " ".join([case.name or "", case.goal or "", case.steps_json or "", tags])
+            score = _token_overlap_score(content, haystack)
+            if score:
+                scored_cases.append((score, case))
+        for score, case in sorted(scored_cases, key=lambda item: item[0], reverse=True)[:5]:
+            context["similar_cases"].append({
+                "id": case.id,
+                "name": case.name,
+                "goal": _clip_text(case.goal, 500),
+                "tags": case.tags,
+                "score": score,
+            })
+
+        blocks = db.query(MetaTestCase).all()
+        scored_blocks = []
+        for block in blocks:
+            haystack = " ".join([block.name or "", block.type or "", block.tags or "", block.prereq or "", block.steps_json or ""])
+            score = _token_overlap_score(content, haystack)
+            if score:
+                scored_blocks.append((score, block))
+        for score, block in sorted(scored_blocks, key=lambda item: item[0], reverse=True)[:5]:
+            context["registered_blocks"].append({
+                "id": block.id,
+                "name": block.name,
+                "type": block.type,
+                "tags": block.tags,
+                "score": score,
+            })
+
+        maps_query = db.query(ConfigMap)
+        if group_id:
+            maps_query = maps_query.filter(ConfigMap.group_id == group_id)
+        for config_map in maps_query.limit(5).all():
+            excerpt = ""
+            if config_map.data:
+                try:
+                    excerpt = config_map.data.decode("utf-8", errors="ignore")
+                except Exception:
+                    excerpt = ""
+            if excerpt:
+                context["config_maps"].append({
+                    "id": config_map.id,
+                    "name": config_map.name,
+                    "filename": config_map.filename,
+                    "content": _clip_text(excerpt, 1400),
+                })
+
+        if not context["knowledge_sources"]:
+            context["assumptions"].append("No product documentation snippets matched this target.")
+        if not context["similar_cases"] and not context["registered_blocks"]:
+            context["assumptions"].append("No similar verified case or registered block matched this target.")
+    finally:
+        db.close()
+
+    return context
+
+def _batch_regeneration_instruction(mode: Optional[str]) -> str:
+    return {
+        "more_docs": "Regenerate using more product-document evidence. Prefer documented procedures and include source_refs on each step.",
+        "similar_cases": "Regenerate by following the structure and terminology of similar existing verified cases or registered blocks.",
+        "higher_level": "Regenerate as higher-level QA strategy milestones. Avoid low-level click/input details unless required by product docs.",
+        "execution_ready": "Regenerate as execution-ready atomic steps with concrete UI states, exact field labels, and visible expected results.",
+        "add_prereqs": "Regenerate with missing prerequisites, setup requirements, and final validation called out explicitly.",
+    }.get(mode or "balanced", "Regenerate a balanced, grounded test plan using all supplied domain context.")
 
 def _execution_video_url(task_id: str) -> Optional[str]:
     """Return the report video URL for web or mobile recordings if present."""
@@ -298,7 +423,7 @@ def get_rag_engine():
     if _rag_engine_instance is None:
         from app.engine.rag_engine import RAGEngine
         _rag_engine_instance = RAGEngine(); _rag_engine_instance.load_index()
-        _rag_engine_instance.query("warmup", top_n=1)
+        _rag_engine_instance.query("warmup", top_n=1, retrieve_only=True)
     return _rag_engine_instance
 
 @celery_app.task(name="query_knowledge_task")
@@ -321,6 +446,208 @@ def generate_test_case_task(prompt, history, session_id, url="http://10.160.13.1
             redis_client.set(f"test_case:session:{session_id}", json.dumps({"status": "failed", "error": str(e)}), ex=3600)
     try: asyncio.run(run_gen())
     except Exception as e: logger.error(f"Test case generation task runner failed: {e}")
+
+def _extract_batch_source_items(file_name: str, encoded_content: str, source_type: str = "oriole"):
+    raw = base64.b64decode(encoded_content)
+    suffix = Path(file_name or "").suffix.lower()
+    source_type = (source_type or "oriole").strip().lower()
+
+    def clean_lines(text: str):
+        lines = [line.strip(" \t\r\n,|") for line in text.splitlines()]
+        return [line for line in lines if line]
+
+    if suffix == ".csv":
+        text = raw.decode("utf-8", errors="ignore")
+        rows = list(csv.reader(io.StringIO(text)))
+        if source_type == "oriole":
+            if not rows:
+                return []
+            header = [cell.strip().lower() for cell in rows[0]]
+            step_indices = [idx for idx, name in enumerate(header) if name == "step"]
+            objective_idx = next((idx for idx, name in enumerate(header) if name == "objective"), None)
+            items = []
+            for row in rows[1:]:
+                steps = []
+                for idx in step_indices:
+                    if idx < len(row) and row[idx].strip():
+                        steps.append(row[idx].strip())
+                if steps:
+                    items.append("\n".join(steps))
+                elif objective_idx is not None and objective_idx < len(row) and row[objective_idx].strip():
+                    items.append(row[objective_idx].strip())
+            return items
+
+        items = []
+        for row in rows:
+            cells = [cell.strip() for cell in row if cell and cell.strip()]
+            if cells:
+                items.append(" | ".join(cells))
+        return items
+
+    if suffix in {".xlsx", ".xlsm"}:
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                shared = []
+                if "xl/sharedStrings.xml" in zf.namelist():
+                    root = ElementTree.fromstring(zf.read("xl/sharedStrings.xml"))
+                    ns = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+                    for si in root.findall("x:si", ns):
+                        text_parts = [node.text or "" for node in si.findall(".//x:t", ns)]
+                        shared.append("".join(text_parts))
+
+                sheet_names = [n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
+                items = []
+                ns = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+                for sheet_name in sheet_names[:3]:
+                    root = ElementTree.fromstring(zf.read(sheet_name))
+                    for row in root.findall(".//x:row", ns):
+                        cells = []
+                        for cell in row.findall("x:c", ns):
+                            value = cell.find("x:v", ns)
+                            if value is None or value.text is None:
+                                continue
+                            if cell.attrib.get("t") == "s":
+                                try:
+                                    cells.append(shared[int(value.text)])
+                                except Exception:
+                                    cells.append(value.text)
+                            else:
+                                cells.append(value.text)
+                        row_text = " | ".join(c.strip() for c in cells if c and c.strip())
+                        if row_text:
+                            items.append(row_text)
+                return items
+        except Exception:
+            logger.warning("Failed to parse xlsx batch input, falling back to text extraction")
+
+    return clean_lines(raw.decode("utf-8", errors="ignore"))
+
+@celery_app.task(name="generate_batch_test_cases_task")
+def generate_batch_test_cases_task(file_name, encoded_content, session_id, group_id=None, url="http://10.160.13.190", platform="web", source_type="oriole"):
+    async def run_batch():
+        redis_key = f"batch_test_cases:session:{session_id}"
+        try:
+            source_items = _extract_batch_source_items(file_name, encoded_content, source_type)
+            source_items = [item for item in source_items if len(item) > 3][:50]
+            if not source_items:
+                raise ValueError("No test case ideas could be extracted from the uploaded file.")
+
+            redis_client.set(redis_key, json.dumps({
+                "status": "processing",
+                "total": len(source_items),
+                "completed": 0,
+                "cases": [],
+            }), ex=3600)
+
+            generated = []
+            for idx, item in enumerate(source_items, start=1):
+                prompt = (
+                    "Create one reusable automation test case from this batch source row. "
+                    "Return practical ordered test steps only; do not include testbed-specific setup yet.\n\n"
+                    f"Source row {idx}: {item}"
+                )
+                try:
+                    plan = await Planner.generate(
+                        url=url,
+                        goal=prompt,
+                        group_id=group_id,
+                        platform=platform,
+                    )
+                    plan_data = plan.model_dump()
+                    generated.append({
+                        "draft_id": f"draft_{idx}",
+                        "name": plan_data.get("test_case_name") or item[:80] or f"Batch Case {idx}",
+                        "goal": item,
+                        "url": url,
+                        "platform": platform,
+                        "group_id": group_id,
+                        "steps": plan_data.get("steps", []),
+                    })
+                except Exception as item_error:
+                    generated.append({
+                        "draft_id": f"draft_{idx}",
+                        "name": item[:80] or f"Batch Case {idx}",
+                        "goal": item,
+                        "url": url,
+                        "platform": platform,
+                        "group_id": group_id,
+                        "steps": [],
+                        "error": str(item_error),
+                    })
+
+                redis_client.set(redis_key, json.dumps({
+                    "status": "processing",
+                    "total": len(source_items),
+                    "completed": idx,
+                    "cases": generated,
+                }), ex=3600)
+
+            redis_client.set(redis_key, json.dumps({
+                "status": "completed",
+                "total": len(source_items),
+                "completed": len(source_items),
+                "cases": generated,
+            }), ex=3600)
+        except Exception as e:
+            redis_client.set(redis_key, json.dumps({"status": "failed", "error": str(e)}), ex=3600)
+
+    try:
+        asyncio.run(run_batch())
+    except Exception as e:
+        logger.error(f"Batch test case generation task runner failed: {e}")
+
+@celery_app.task(name="generate_batch_test_target_task")
+def generate_batch_test_target_task(target_id: int, url="http://10.160.13.190", platform="web", regeneration_mode: Optional[str] = None):
+    async def run_target():
+        db = SessionLocal()
+        target = db.query(BatchTestTarget).filter(BatchTestTarget.id == target_id).first()
+        if not target:
+            db.close()
+            return
+        content = target.content
+        group_id = target.group_id
+        source_type = getattr(target, "source_type", None) or "manual"
+        db.close()
+
+        try:
+            domain_context = _collect_batch_domain_context(content, group_id, source_type, regeneration_mode)
+            plan = await Planner.generate(
+                url=url,
+                goal=(
+                    "Summarize this test target into a concise title and create ordered test strategy steps. "
+                    "Do not include browser/device/testbed setup. Use the supplied Batch Planner Grounding Context. "
+                    "Each step should include source_refs, assumptions, and confidence when possible.\n\n"
+                    f"{content}"
+                ),
+                group_id=group_id,
+                platform=platform,
+                generation_mode="precise",
+                step_count="8",
+                domain_context=domain_context,
+                regeneration_instruction=_batch_regeneration_instruction(regeneration_mode),
+            )
+            plan_data = plan.model_dump()
+            db = SessionLocal()
+            target = db.query(BatchTestTarget).filter(BatchTestTarget.id == target_id).first()
+            if target and target.status in {"New", "Pending"}:
+                target.title = plan_data.get("test_case_name") or (content[:80] if content else f"Batch Target {target_id}")
+                target.steps_json = json.dumps(plan_data.get("steps", []))
+                target.domain_context_json = json.dumps(domain_context)
+                target.failure_reason = None
+                db.commit()
+            db.close()
+        except Exception as e:
+            db = SessionLocal()
+            target = db.query(BatchTestTarget).filter(BatchTestTarget.id == target_id).first()
+            if target:
+                target.failure_reason = str(e)
+                db.commit()
+            db.close()
+
+    try:
+        asyncio.run(run_target())
+    except Exception as e:
+        logger.error(f"Batch target generation task runner failed: {e}")
 
 @celery_app.task(name="execute_direct_script_task")
 def execute_direct_script_task(script_id, run_id):
@@ -494,6 +821,22 @@ def execute_automation_task(task_id, resume: bool = False):
             db = SessionLocal()
             t = db.query(Task).filter(Task.id == task_id).first()
             video_url = _execution_video_url(task_id)
+            if t and t.status == "stopped":
+                if video_url:
+                    t.video_url = video_url
+                t.finished_at = t.finished_at or datetime.utcnow()
+                db.commit()
+                db.close()
+                redis_client.publish(
+                    f"task:{task_id}:stream",
+                    json.dumps({
+                        "status": "stopped",
+                        "task_id": task_id,
+                        "error": "Stopped by user",
+                        "video_url": video_url,
+                    }),
+                )
+                return
             if t: 
                 t.status = "achieved" if final_verified else "completed"
                 t.finished_at = datetime.utcnow()
@@ -513,6 +856,23 @@ def execute_automation_task(task_id, resume: bool = False):
             logger.error(f"Execution failed: {str(e)}\n{error_details}")
             db_err = SessionLocal()
             t = db_err.query(Task).filter(Task.id == task_id).first()
+            if t and t.status == "stopped":
+                video_url = _execution_video_url(task_id)
+                if video_url:
+                    t.video_url = video_url
+                t.finished_at = t.finished_at or datetime.utcnow()
+                db_err.commit()
+                db_err.close()
+                redis_client.publish(
+                    f"task:{task_id}:stream",
+                    json.dumps({
+                        "status": "stopped",
+                        "task_id": task_id,
+                        "error": "Stopped by user",
+                        "video_url": video_url,
+                    }),
+                )
+                return
             if t:
                 state = db_err.query(TaskExecutionState).filter(TaskExecutionState.task_id == task_id).first()
                 category = state.failure_category if state and state.failure_category else classify_failure(e)

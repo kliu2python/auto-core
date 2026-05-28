@@ -58,18 +58,24 @@
             </div>
             
             <nav class="sidebar-links">
-                <!-- Level 1: Test Cases -->
+                <!-- Level 1: Tests -->
                 <div class="nav-group">
                     <div class="nav-parent" onclick="UI.toggleNavGroup(this)">
-                        <i data-lucide="beaker"></i><span class="btn-text">Test Cases</span>
+                        <i data-lucide="beaker"></i><span class="btn-text">Tests</span>
                         <i data-lucide="chevron-down" class="group-arrow"></i>
                     </div>
                     <div class="nav-children">
-                        <button class="side-btn active" data-tab="tab-cases">
-                            <i data-lucide="library"></i><span class="btn-text">Automation Library</span>
+                        <button class="side-btn active" data-tab="tab-test-cases">
+                            <i data-lucide="library"></i><span class="btn-text">Test Cases</span>
+                        </button>
+                        <button class="side-btn" data-tab="tab-batch-planner">
+                            <i data-lucide="files"></i><span class="btn-text">Batch Planner</span>
+                        </button>
+                        <button class="side-btn" data-tab="tab-craft-space">
+                            <i data-lucide="blocks"></i><span class="btn-text">Craft Space</span>
                         </button>
                         <button class="side-btn" data-tab="tab-task">
-                            <i data-lucide="layout-template"></i><span class="btn-text">Generator</span>
+                            <i data-lucide="sparkles"></i><span class="btn-text">AI Assist</span>
                         </button>
                     </div>
                 </div>
@@ -184,7 +190,9 @@
             <section id="tab-history" class="tab-content"></section>
             <section id="tab-knowledge" class="tab-content"></section>
             <section id="tab-credentials" class="tab-content"></section>
-            <section id="tab-cases" class="tab-content active"></section>
+            <section id="tab-test-cases" class="tab-content active"></section>
+            <section id="tab-batch-planner" class="tab-content"></section>
+            <section id="tab-craft-space" class="tab-content"></section>
             <section id="tab-community" class="tab-content"></section>
             <section id="tab-profile" class="tab-content"></section>
             <section id="tab-admin-users" class="tab-content"></section>
@@ -195,7 +203,7 @@
         </main>
     </div>
 
-    <script src="/static/js/app.js?v=20260526_sharelink"></script>
+    <script src="/static/js/app.js?v=20260528_tests_nav_split"></script>
     <script src="/static/js/runners.js?v=4"></script>
     <script src="/static/js/test_runs.js?v=2"></script>
     <script src="/static/js/history.js?v=1"></script>

@@ -58,7 +58,7 @@ class Task(Base):
     mission = Column(Text)  # New field: Mission subject
     url = Column(String)
     goal = Column(Text)
-    status = Column(String, default="pending") # pending, planning, ready, running, recovering, completed, achieved, failed
+    status = Column(String, default="pending") # pending, planning, ready, running, recovering, completed, achieved, failed, stopped
     plan = Column(Text, nullable=True) # JSON string of steps
     video_url = Column(String, nullable=True)
     report_url = Column(String, nullable=True)
@@ -221,6 +221,28 @@ class ComposedTestCase(Base):
     group = relationship("Group")
     history = relationship("TestCaseHistory", back_populates="case", cascade="all, delete-orphan")
 
+class BatchTestTarget(Base):
+    __tablename__ = "batch_test_targets"
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String, index=True)
+    content = Column(Text)
+    source_type = Column(String, default="manual")
+    steps_json = Column(Text, nullable=True)
+    domain_context_json = Column(Text, nullable=True)
+    status = Column(String, default="New") # New, Pending, Approved, Denied
+    failure_reason = Column(Text, nullable=True)
+    reviewer_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    creator_id = Column(Integer, ForeignKey("users.id"))
+    group_id = Column(Integer, ForeignKey("groups.id"))
+    case_id = Column(String, ForeignKey("composed_test_cases.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    reviewer = relationship("User", foreign_keys=[reviewer_id])
+    creator = relationship("User", foreign_keys=[creator_id])
+    group = relationship("Group")
+    case = relationship("ComposedTestCase")
+
 class TestCaseHistory(Base):
     __tablename__ = "test_case_history"
     id = Column(Integer, primary_key=True)
@@ -322,6 +344,23 @@ def _run_schema_bootstrap():
             run_existing = {col["name"] for col in inspector.get_columns("test_case_runs")}
             if "platform_config" not in run_existing:
                 conn.execute(text("ALTER TABLE test_case_runs ADD COLUMN platform_config TEXT"))
+
+        if "batch_test_targets" in inspector.get_table_names():
+            batch_existing = {col["name"] for col in inspector.get_columns("batch_test_targets")}
+            batch_guarded_columns = {
+                "source_type": "VARCHAR DEFAULT 'manual'",
+                "status": "VARCHAR DEFAULT 'New'",
+                "failure_reason": "TEXT",
+                "reviewer_id": "INTEGER",
+                "case_id": "VARCHAR",
+                "domain_context_json": "TEXT",
+                "updated_at": "DATETIME",
+            }
+            for column_name, ddl in batch_guarded_columns.items():
+                if column_name not in batch_existing:
+                    conn.execute(text(f"ALTER TABLE batch_test_targets ADD COLUMN {column_name} {ddl}"))
+            conn.execute(text("UPDATE batch_test_targets SET status = 'New' WHERE status IS NULL OR status = ''"))
+            conn.execute(text("UPDATE batch_test_targets SET source_type = 'manual' WHERE source_type IS NULL OR source_type = ''"))
 
 def get_db():
     db = SessionLocal()
