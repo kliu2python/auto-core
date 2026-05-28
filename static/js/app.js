@@ -32,6 +32,7 @@ let State = {
     batchSelectedCaseIds: new Set(),
     batchGenerationSession: null,
     batchGenerationStatus: null,
+    batchAnalyzingToastCount: 0,
     batchPoller: null,
     batchRunMobileConfig: null,
     batchRunDevices: [],
@@ -2551,6 +2552,12 @@ const CaseArchive = {
     renderBatchPlanner(container) {
         const rows = State.batchTargets || [];
         const analyzingCount = rows.filter(t => t.status === 'New' && !(t.test_steps || []).length && !t.failure_reason).length;
+        if (analyzingCount && State.batchAnalyzingToastCount !== analyzingCount) {
+            UI.toast(`AI is generating strategy for ${analyzingCount} batch target${analyzingCount > 1 ? 's' : ''}.`, 'info');
+            State.batchAnalyzingToastCount = analyzingCount;
+        } else if (!analyzingCount) {
+            State.batchAnalyzingToastCount = 0;
+        }
         const filtered = rows.filter(t => {
             const search = (this.filters.search || '').toLowerCase();
             const matchSearch = !search || [t.title, t.content, t.project, t.reviewer, t.status].some(v => String(v || '').toLowerCase().includes(search));
@@ -2595,9 +2602,11 @@ const CaseArchive = {
                 <td style="width:110px"><span class="badge badge-blue">${UI.escapeHTML(t.project || '')}</span></td>
                 <td style="width:110px">${UI.escapeHTML(t.reviewer || '-')}</td>
                 <td style="width:100px"><span class="badge" style="background:${statusColor(t.status)}20; color:${statusColor(t.status)}">${UI.escapeHTML(t.status)}</span></td>
-                <td style="width:92px"><div style="display:flex; gap:6px">
+                <td style="width:136px"><div style="display:flex; gap:6px; flex-wrap:nowrap; align-items:center">
+                    <button class="btn btn-outline btn-xs btn-icon-only" onclick="CaseArchive.executeBatchTarget(${t.id})" title="Run"><i data-lucide="play"></i></button>
                     <button class="btn btn-outline btn-xs" onclick="CaseArchive.reviewBatchTarget(${t.id})" title="Review"><i data-lucide="clipboard-check"></i></button>
                     <button class="btn btn-outline btn-xs" onclick="CaseArchive.refreshBatchTarget(${t.id})" title="Regenerate"><i data-lucide="refresh-cw"></i></button>
+                    <button class="btn btn-red-outline btn-xs" onclick="CaseArchive.deleteBatchTarget(${t.id})" title="Delete"><i data-lucide="trash-2"></i></button>
                 </div></td>
             </tr>`).join('') : '<tr><td colspan="8" style="text-align:center; padding:40px; color:var(--text-muted)">No batch targets yet.</td></tr>';
 
@@ -2610,8 +2619,8 @@ const CaseArchive = {
                 <button class="btn btn-blue btn-sm" onclick="CaseArchive.openBatchNewModal()"><i data-lucide="plus"></i> New</button>
                 <button class="btn btn-outline btn-sm" onclick="CaseArchive.toggleBatchFilters()"><i data-lucide="filter"></i> Filters</button>
                 <button class="btn btn-outline btn-sm" onclick="CaseArchive.refreshBatchTargets()"><i data-lucide="refresh-cw"></i> Refresh</button>
-                <button id="batch-run-selected" class="btn btn-outline btn-sm" onclick="CaseArchive.executeSelectedBatchCases()" ${selectedCount ? '' : 'disabled'}><i data-lucide="play"></i> Run Selected</button>
-                <button id="batch-delete-selected" class="btn btn-red-outline btn-sm" onclick="CaseArchive.deleteSelectedBatchTargets()" ${selectedCount ? '' : 'disabled'}><i data-lucide="trash-2"></i> Delete Selected</button>
+                <button id="batch-run-selected" class="btn btn-outline btn-sm" onclick="CaseArchive.executeSelectedBatchCases()" ${selectedCount ? '' : 'disabled'}><i data-lucide="play"></i> Run</button>
+                <button id="batch-delete-selected" class="btn btn-red-outline btn-sm" onclick="CaseArchive.deleteSelectedBatchTargets()" ${selectedCount ? '' : 'disabled'}><i data-lucide="trash-2"></i> Delete</button>
                 <div id="batch-pagination" style="margin-left:auto"></div>
             </div>
             <div id="batch-filter-panel" class="filter-bar" style="${this.batchFiltersOpen ? '' : 'display:none'}; margin-top:-4px">
@@ -2621,10 +2630,9 @@ const CaseArchive = {
                     <button class="btn btn-outline btn-sm" onclick="CaseArchive.clearBatchFilters()">Reset</button>
                 </div>
             </div>
-            ${analyzingCount ? `<div style="display:flex; align-items:center; gap:8px; padding:10px 12px; margin-bottom:12px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; border-radius:8px; font-size:13px; font-weight:600"><span class="spinner" style="width:14px; height:14px; border-width:2px"></span>AI is generating strategy for ${analyzingCount} batch target${analyzingCount > 1 ? 's' : ''}.</div>` : ''}
             <div class="card" style="padding:0; overflow:hidden">
                 <table class="library-table">
-                    <thead><tr><th style="width:36px"><input id="batch-select-page" type="checkbox" ${allPageSelected ? 'checked' : ''} onchange="CaseArchive.toggleBatchPageSelection(${JSON.stringify(pageIds)}, this.checked)"></th><th>Title</th><th>Content</th><th style="width:110px">Test Steps</th><th style="width:110px">Project</th><th style="width:110px">Reviewer</th><th style="width:100px">Status</th><th style="width:92px">Actions</th></tr></thead>
+                    <thead><tr><th style="width:36px"><input id="batch-select-page" type="checkbox" ${allPageSelected ? 'checked' : ''} onchange="CaseArchive.toggleBatchPageSelection(${JSON.stringify(pageIds)}, this.checked)"></th><th>Title</th><th>Content</th><th style="width:110px">Test Steps</th><th style="width:110px">Project</th><th style="width:110px">Reviewer</th><th style="width:100px">Status</th><th style="width:136px">Actions</th></tr></thead>
                     <tbody>${tableRows}</tbody>
                 </table>
             </div>`;
@@ -2967,6 +2975,24 @@ const CaseArchive = {
         });
     },
 
+    async deleteBatchTarget(id) {
+        UI.confirm('Delete this batch target?', async () => {
+            await Auth.fetch('/test-cases/batch/targets', { method: 'DELETE', body: JSON.stringify([id]) });
+            State.batchSelectedCaseIds.delete(id);
+            UI.toast('Deleted', 'success');
+            await this.list();
+            this.render();
+        });
+    },
+
+    async executeBatchTarget(id) {
+        const previousSelection = new Set(State.batchSelectedCaseIds);
+        State.batchSelectedCaseIds = new Set([id]);
+        await this.executeSelectedBatchCases();
+        State.batchSelectedCaseIds = previousSelection;
+        this.render();
+    },
+
     async executeSelectedBatchCases() {
         const targetIds = Array.from(State.batchSelectedCaseIds);
         if (!targetIds.length) { UI.toast('Select approved batch targets to run', 'warning'); return; }
@@ -3003,7 +3029,7 @@ const CaseArchive = {
             <div style="width:min(620px, calc(100vw - 40px)); max-height:86vh; overflow:auto">
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; border-bottom:1px solid var(--border); padding-bottom:12px; margin-bottom:18px">
                     <div>
-                        <h3 style="margin:0">Run Selected Batch Targets</h3>
+                        <h3 style="margin:0">Run Batch Targets</h3>
                         <div style="font-size:12px; color:var(--text-muted); margin-top:4px">${targetIds.length} target(s) - ${UI.escapeHTML(projectName)}</div>
                     </div>
                     <button class="btn btn-icon-only" onclick="UI.closeModal()"><i data-lucide="x"></i></button>
@@ -3056,7 +3082,7 @@ const CaseArchive = {
                 </div>
                 <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:24px">
                     <button class="btn btn-outline" onclick="UI.closeModal()">Cancel</button>
-                    <button id="batch-run-submit" class="btn btn-blue" onclick="CaseArchive.submitBatchRun(${JSON.stringify(targetIds)})"><i data-lucide="play"></i> Run Selected</button>
+                    <button id="batch-run-submit" class="btn btn-blue" onclick="CaseArchive.submitBatchRun(${JSON.stringify(targetIds)})"><i data-lucide="play"></i> Run</button>
                 </div>
             </div>
         `);
@@ -3332,7 +3358,7 @@ const CaseArchive = {
             UI.toast(e.message || 'Failed to dispatch batch runs', 'error');
             if (submit) {
                 submit.disabled = false;
-                submit.innerHTML = '<i data-lucide="play"></i> Run Selected';
+                submit.innerHTML = '<i data-lucide="play"></i> Run';
                 if (window.lucide) lucide.createIcons({ props: { query: '#batch-run-submit' } });
             }
         }

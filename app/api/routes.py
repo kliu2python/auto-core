@@ -1189,6 +1189,7 @@ async def regenerate_batch_test_target(
     _assert_group_access(target.group_id, current_user)
     regeneration_mode = data.get("mode") if isinstance(data, dict) else None
     target.status = "New"
+    target.steps_json = None
     target.failure_reason = None
     db.commit()
     from app.engine.worker import generate_batch_test_target_task
