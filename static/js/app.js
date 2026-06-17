@@ -826,7 +826,8 @@ const UI = {
 
                 if (!State.reviewSubTab) State.reviewSubTab = 'timeline';
                 const videoUrl = State.taskVideoUrl || '';
-                const videoType = videoUrl.endsWith('.mp4') ? 'video/mp4' : 'video/webm';
+                const videoPath = videoUrl.split('?')[0];
+                const videoType = videoPath.endsWith('.webm') ? 'video/webm' : 'video/mp4';
 
                 reg.innerHTML = `
                     <div class="execution-container">

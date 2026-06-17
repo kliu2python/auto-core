@@ -160,7 +160,7 @@ def _execution_video_url(task_id: str) -> Optional[str]:
     existing = [path for path in candidates if path.exists()]
     if existing:
         newest = max(existing, key=lambda path: path.stat().st_mtime)
-        return f"/reports/{task_id}/{newest.name}"
+        return f"/tasks/{task_id}/video?v={int(newest.stat().st_mtime)}"
     return None
 
 def _normalize_precise_script_for_async_playwright(source: str) -> str:

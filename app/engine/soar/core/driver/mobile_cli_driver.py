@@ -126,9 +126,22 @@ class MobileCLIDriver(BaseDriver):
             if exit_code not in (None, 0) or "Error:" in res or "✗" in res or "exception" in res.lower():
                 raise RuntimeError(f"Mobile recording stop failed: {res}")
 
+            final_container_path = f"{report_mount}/execution.mp4"
+            temp_container_path = f"{report_mount}/execution.browser.mp4"
             DockerManager.run_command(
                 self.task_id,
-                f"test -f {shlex.quote(raw_container_path)} && mv -f {shlex.quote(raw_container_path)} {shlex.quote(str(report_mount + '/execution.mp4'))}"
+                " && ".join([
+                    f"test -f {shlex.quote(raw_container_path)}",
+                    (
+                        "(ffmpeg -y "
+                        f"-i {shlex.quote(raw_container_path)} "
+                        "-c:v libx264 -pix_fmt yuv420p -movflags +faststart -an "
+                        f"{shlex.quote(temp_container_path)} "
+                        f"&& mv -f {shlex.quote(temp_container_path)} {shlex.quote(final_container_path)} "
+                        f"&& rm -f {shlex.quote(raw_container_path)}) "
+                        f"|| mv -f {shlex.quote(raw_container_path)} {shlex.quote(final_container_path)}"
+                    ),
+                ])
             )
 
         if final_host_path.exists():

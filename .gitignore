@@ -59,3 +59,5 @@ skills-lock.json
 scripts/group_*/
 ssl/
 .playwright-cli/*
+
+storage/*

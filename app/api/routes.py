@@ -13,7 +13,7 @@ from typing import Optional, List, Dict, Any
 from pathlib import Path
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, WebSocket, Body, WebSocketDisconnect, Depends, HTTPException, status, BackgroundTasks, File, UploadFile, Form, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import jwt
 from sqlalchemy.orm import Session
@@ -477,7 +477,7 @@ async def list_tasks(db: Session = Depends(get_db), current_user: User = Depends
         "created_at": t.created_at.isoformat(),
         "started_at": t.started_at.isoformat() if t.started_at else None,
         "finished_at": t.finished_at.isoformat() if t.finished_at else None,
-        "video_url": t.video_url,
+        "video_url": _task_video_url(t.id) or t.video_url,
         "report_url": t.report_url,
         "is_public": t.is_public,
         "failure_reason": t.failure_reason,
@@ -504,16 +504,33 @@ async def share_task(task_id: str, is_public: bool = Body(..., embed=True), db: 
 def _build_share_url(request: Request, token: str) -> str:
     return str(request.base_url).rstrip("/") + f"/?share={token}"
 
-def _task_video_url(task_id: str) -> Optional[str]:
+def _task_video_path(task_id: str) -> Optional[Path]:
     candidates = [
         REPORTS_DIR / task_id / filename
         for filename in ("execution.mp4", "recording.mp4", "execution.webm")
     ]
     existing = [path for path in candidates if path.exists()]
     if existing:
-        newest = max(existing, key=lambda path: path.stat().st_mtime)
-        return f"/reports/{task_id}/{newest.name}"
+        return max(existing, key=lambda path: path.stat().st_mtime)
     return None
+
+def _task_video_url(task_id: str) -> Optional[str]:
+    video_path = _task_video_path(task_id)
+    if video_path:
+        return f"/tasks/{task_id}/video?v={int(video_path.stat().st_mtime)}"
+    return None
+
+@router.api_route("/tasks/{task_id}/video", methods=["GET", "HEAD"])
+async def get_task_video(task_id: str):
+    video_path = _task_video_path(task_id)
+    if not video_path:
+        raise HTTPException(status_code=404, detail="Task video not found")
+    media_type = "video/mp4" if video_path.suffix == ".mp4" else "video/webm"
+    return FileResponse(
+        video_path,
+        media_type=media_type,
+        headers={"Cache-Control": "no-cache"},
+    )
 
 def _new_share_token(db: Session) -> str:
     for _ in range(10):

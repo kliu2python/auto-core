@@ -92,3 +92,6 @@ def test_stop_recording_saves_execution_mp4(monkeypatch, tmp_path):
     assert shell_commands[0] == "cd /app/reports/task_mobile_cli && agent-mobile record stop"
     assert "recording.mp4" in shell_commands[1]
     assert "execution.mp4" in shell_commands[1]
+    assert "ffmpeg" in shell_commands[1]
+    assert "libx264" in shell_commands[1]
+    assert "yuv420p" in shell_commands[1]
