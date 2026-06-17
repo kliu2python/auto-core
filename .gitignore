@@ -60,4 +60,4 @@ scripts/group_*/
 ssl/
 .playwright-cli/*
 
-storage/*
+storage/*.json
